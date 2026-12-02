@@ -1,0 +1,12 @@
+{
+  "name": "rackcraft-mobile",
+  "private": true,
+  "description": "Static RackCraft Mobile field configurator. The page loads committed files; npm is only for rebuilding the Three.js subset.",
+  "scripts": {
+    "build:three": "esbuild vendor/three-entry.js --bundle --format=iife --global-name=THREE --minify --legal-comments=none --outfile=vendor/three.r128.min.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.24.2",
+    "three": "0.128.0"
+  }
+}
