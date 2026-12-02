@@ -6,7 +6,7 @@
     <title>RackCraft Mobile 3D - Pallet Rack Field Configurator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" href="vendor/three.r128.min.js?v=4" as="script">
+    <link rel="preload" href="vendor/three.r128.min.js?v=5" as="script">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
     <style>
         body {
@@ -62,7 +62,7 @@
         }
     </style>
     <!-- Precompiled utilities. ?v= matches CACHE_VERSION in sw.js. -->
-    <link rel="stylesheet" href="rackcraft.css?v=4">
+    <link rel="stylesheet" href="rackcraft.css?v=5">
 </head>
 <body class="h-full flex flex-col overflow-hidden bg-slate-950 text-slate-100">
 
@@ -232,6 +232,17 @@
                         </select>
                     </div>
 
+                    <!-- Beam Face Height -->
+                    <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-1">
+                        <label class="text-slate-300 font-semibold text-[11px] block">Beam Face Height</label>
+                        <select id="selBeamFaceHeight" onchange="updateSpecFromSelect('beamFaceHeight', parseFloat(this.value))" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-mono text-xs font-semibold focus:border-emerald-500 focus:outline-none">
+                            <option value="3">3"</option>
+                            <option value="4" selected>4"</option>
+                            <option value="5">5"</option>
+                            <option value="6">6"</option>
+                        </select>
+                    </div>
+
                     <!-- Bays per Row Stepper -->
                     <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-1">
                         <label class="text-slate-300 font-semibold text-[11px] block">Bays per Row Run</label>
@@ -253,6 +264,13 @@
                             <option value="54">54" Deep</option>
                             <option value="60">60" Deep</option>
                         </select>
+                    </div>
+                    <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-1 col-span-2">
+                        <div class="flex items-center justify-between gap-2 text-[11px]">
+                            <span class="text-slate-300 font-semibold">Beam Capacity (UMH brochure)</span>
+                            <span id="lblBeamCapacity" class="font-mono text-amber-400 font-bold text-right">Not listed in brochure</span>
+                        </div>
+                        <p class="text-[9px] text-slate-500">Values shown as printed; units are not specified. Ratings vary by pin count and gauge; verify with the supplier before loading.</p>
                     </div>
                 </div>
             </div>
@@ -398,7 +416,7 @@
         <span id="toastMessage">Action completed successfully!</span>
     </div>
 
-    <script src="vendor/three.r128.min.js?v=4"></script>
+    <script src="vendor/three.r128.min.js?v=5"></script>
     <script>
         // DOM Helpers
         function getEl(id) { return document.getElementById(id); }
@@ -444,6 +462,7 @@
             uprightHeight: 192, // inches (16ft)
             uprightDepth: 42,   // inches
             beamLength: 96,     // inches (8ft)
+            beamFaceHeight: 4,  // inches
             baysPerRow: 2,
             isDoubleRow: false,
             rowSpacerLength: 12,
@@ -459,7 +478,29 @@
             ]
         };
 
-        let savedFieldLogs = [];
+        let savedFieldLogs = [];        const beamCapacities = {
+            48: { 3: ['5,830 (16 ga, 3-pin)'] },
+            96: {
+                3: ['2,550 (16 ga, 3-pin)', '2,770 (16 ga, 4-pin)'],
+                4: ['4,570 (16 ga, 3-pin)', '4,790 (16 ga, 4-pin)'],
+                5: ['6,450 (16 ga, 4-pin)']
+            },
+            108: {
+                4: ['3,880 (16 ga, 4-pin)'],
+                5: ['5,790 (16 ga, 4-pin)']
+            },
+            120: {
+                4: ['3,310 (16 ga, 4-pin)'],
+                5: ['5,140 (16 ga, 4-pin)']
+            },
+            144: {
+                4: ['2,320 (16 ga, 4-pin)'],
+                5: ['4,400 (14 ga, 4-pin)'],
+                6: ['6,610 (14 ga, 4-pin)']
+            }
+        };
+
+
         let activeTab = 'tab-quick';
         let showPallets = true;
         let is3DSpinning = false;
@@ -501,10 +542,20 @@
         }
 
         function loadRackInputsToUI() {
+            let savedFaceHeight = Number(activeRack.beamFaceHeight);
+            if (!savedFaceHeight && activeRack.beamLevels.length > 0) {
+                savedFaceHeight = parseFloat(activeRack.beamLevels[0].faceHeight);
+            }
+            activeRack.beamFaceHeight = [3, 4, 5, 6].includes(savedFaceHeight) ? savedFaceHeight : 4;
+            activeRack.beamLevels.forEach((level) => {
+                level.faceHeight = activeRack.beamFaceHeight + '"';
+            });
+
             setElValue('txtProjectName', activeRack.projectName || '');
             setElValue('rngUprightHeight', activeRack.uprightHeight);
             setElText('lblUprightHeight', `${activeRack.uprightHeight}" (${Math.round(activeRack.uprightHeight/12)}')`);
             setElValue('selBeamLength', activeRack.beamLength);
+            setElValue('selBeamFaceHeight', activeRack.beamFaceHeight);
             setElText('lblBeamLength', `${activeRack.beamLength}" (${Math.round(activeRack.beamLength/12)}')`);
             setElText('valBaysCount', `${activeRack.baysPerRow} ${activeRack.baysPerRow === 1 ? 'Bay' : 'Bays'}`);
             setElValue('selUprightDepth', activeRack.uprightDepth);
@@ -570,8 +621,11 @@
             const levelsCount = activeRack.beamLevels.length;
             const doubleMult = activeRack.isDoubleRow ? 2 : 1;
             const totalPos = posPerBay * levelsCount * activeRack.baysPerRow * doubleMult;
+            const lengthRatings = beamCapacities[activeRack.beamLength];
+            const selectedRatings = lengthRatings && lengthRatings[activeRack.beamFaceHeight];
 
             setElText('hudPalletCount', totalPos);
+            setElText('lblBeamCapacity', selectedRatings ? selectedRatings.join(' / ') : 'Not listed in brochure');
         }
 
         function renderBeamLevelsList() {
@@ -593,6 +647,7 @@
                         <div>
                             <span class="text-slate-200 font-semibold text-xs block">TOB Ht: <strong class="text-white font-mono">${lvl.height}"</strong></span>
                             <span class="text-[10px] text-slate-400 font-mono">Vert Gap: ${vertGap}"</span>
+                            <span class="text-[10px] text-slate-400 font-mono">Face Ht: ${activeRack.beamFaceHeight}"</span>
                         </div>
                     </div>
 
