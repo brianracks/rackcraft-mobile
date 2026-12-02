@@ -6,7 +6,7 @@
     <title>RackCraft Mobile 3D - Pallet Rack Field Configurator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" href="vendor/three.r128.min.js?v=2" as="script">
+    <link rel="preload" href="vendor/three.r128.min.js?v=3" as="script">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
     <style>
         body {
@@ -62,7 +62,7 @@
         }
     </style>
     <!-- Precompiled utilities. ?v= matches CACHE_VERSION in sw.js. -->
-    <link rel="stylesheet" href="rackcraft.css?v=2">
+    <link rel="stylesheet" href="rackcraft.css?v=3">
 </head>
 <body class="h-full flex flex-col overflow-hidden bg-slate-950 text-slate-100">
 
@@ -397,7 +397,7 @@
         <span id="toastMessage">Action completed successfully!</span>
     </div>
 
-    <script src="vendor/three.r128.min.js?v=2"></script>
+    <script src="vendor/three.r128.min.js?v=3"></script>
     <script>
         // DOM Helpers
         function getEl(id) { return document.getElementById(id); }
@@ -762,7 +762,7 @@
                         e.touches[0].clientY - e.touches[1].clientY
                     );
                     const deltaDist = touchDistanceStart - dist;
-                    cameraDistance = Math.min(1200, Math.max(100, cameraDistance + deltaDist * 0.8));
+                    cameraDistance = Math.min(1200, Math.max(100, cameraDistance + deltaDist * 1.6));
                     touchDistanceStart = dist;
                     updateCameraPos();
                     requestRender();
