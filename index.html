@@ -612,6 +612,7 @@
         function updateSpecFromSelect(spec, val) {
             activeRack[spec] = val;
             loadRackInputsToUI();
+            if (spec === 'beamFaceHeight') renderBeamLevelsList();
             updateCapacityHUD();
             scheduleRackRebuild();
         }
