@@ -4,37 +4,22 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>RackCraft Mobile 3D - Pallet Rack Field Configurator</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+    <link rel="preload" href="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" as="script">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-
-    <script>
-        tailwind.config = {
-            darkMode: 'class',
-            theme: {
-                extend: {
-                    fontFamily: {
-                        sans: ['Inter', 'sans-serif'],
-                        mono: ['JetBrains Mono', 'monospace'],
-                    },
-                    colors: {
-                        rack: {
-                            blue: '#163569',
-                            orange: '#e65100',
-                            green: '#15803d',
-                            yellow: '#eab308'
-                        }
-                    }
-                }
-            }
-        };
-    </script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
     <style>
         body {
             font-family: 'Inter', sans-serif;
             touch-action: manipulation;
             -webkit-tap-highlight-color: transparent;
+        }
+
+        /* Keep DOM updates (sliders, lists) from invalidating the WebGL layer. */
+        #mobile3DContainer {
+            contain: layout paint;
         }
 
         .touch-action-none {
@@ -66,6 +51,8 @@
             -webkit-backdrop-filter: blur(8px);
         }
     </style>
+    <!-- Precompiled utilities. Loaded after Font Awesome so text-* line-heights win, matching the old Tailwind CDN cascade. -->
+    <link rel="stylesheet" href="rackcraft.css">
 </head>
 <body class="h-full flex flex-col overflow-hidden bg-slate-950 text-slate-100">
 
@@ -400,12 +387,14 @@
         <span id="toastMessage">Action completed successfully!</span>
     </div>
 
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script>
         // DOM Helpers
         function getEl(id) { return document.getElementById(id); }
         function setElText(id, txt) { const el = getEl(id); if (el) el.textContent = txt; }
         function setElValue(id, val) { const el = getEl(id); if (el) el.value = val; }
 
+        let toastTimer = 0;
         function showToast(message, isError = false) {
             const toast = getEl('toastNotification');
             const toastMsg = getEl('toastMessage');
@@ -422,7 +411,8 @@
             }
 
             toast.classList.remove('hidden');
-            setTimeout(() => {
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
                 toast.classList.add('hidden');
             }, 2500);
         }
@@ -465,19 +455,15 @@
         let cameraAngleY = 0.55;
         let cameraDistance = 320;
         let targetPos = new THREE.Vector3(0, 48, 0);
-
-        window.onload = function() {
-            initMobile3D();
-            loadRackInputsToUI();
-            renderBeamLevelsList();
-            updateCapacityHUD();
-            
-            // Initial render
-            render3DRackMesh();
-
-            window.addEventListener('resize', onWindowResize);
-            initTouchGestures();
-        };
+        let rafHandle = 0;
+        let needsRender = false;
+        let rackRebuildQueued = false;
+        let resizeQueued = false;
+        let rackMeshSignature = '';
+        const ownedGeos = [];
+        const geoCache = new Map();
+        const rackMaterials = {};
+        const _dummy = new THREE.Object3D();
 
         function switchTab(tabId) {
             activeTab = tabId;
@@ -537,7 +523,7 @@
             loadRackInputsToUI();
             renderBeamLevelsList();
             updateCapacityHUD();
-            render3DRackMesh();
+            scheduleRackRebuild();
         }
 
         function updateSpecFromSlider(spec, val) {
@@ -551,14 +537,14 @@
             loadRackInputsToUI();
             renderBeamLevelsList();
             updateCapacityHUD();
-            render3DRackMesh();
+            scheduleRackRebuild();
         }
 
         function updateSpecFromSelect(spec, val) {
             activeRack[spec] = val;
             loadRackInputsToUI();
             updateCapacityHUD();
-            render3DRackMesh();
+            scheduleRackRebuild();
         }
 
         function updateCapacityHUD() {
@@ -618,7 +604,7 @@
             activeRack.beamLevels[idx].height = newH;
             renderBeamLevelsList();
             updateCapacityHUD();
-            render3DRackMesh();
+            scheduleRackRebuild();
         }
 
         function addBeamLevelMobile() {
@@ -629,7 +615,7 @@
             activeRack.beamLevels.push({ height: newH, faceHeight: '4"' });
             renderBeamLevelsList();
             updateCapacityHUD();
-            render3DRackMesh();
+            scheduleRackRebuild();
         }
 
         function removeBeamLevelMobile(idx) {
@@ -637,14 +623,14 @@
             activeRack.beamLevels.splice(idx, 1);
             renderBeamLevelsList();
             updateCapacityHUD();
-            render3DRackMesh();
+            scheduleRackRebuild();
         }
 
         function togglePalletVisibility() {
             showPallets = !showPallets;
             const btnText = getEl('btnPalletText');
             if (btnText) btnText.textContent = showPallets ? 'Pallets: ON' : 'Pallets: OFF';
-            render3DRackMesh();
+            scheduleRackRebuild();
         }
 
         function toggleSpecsTab() {
@@ -662,6 +648,7 @@
             is3DSpinning = !is3DSpinning;
             const btnText = getEl('btnAutoRotateText');
             if (btnText) btnText.textContent = `Spin: ${is3DSpinning ? 'ON' : 'OFF'}`;
+            if (is3DSpinning) requestRender();
         }
 
         function initMobile3D() {
@@ -677,7 +664,14 @@
             camera = new THREE.PerspectiveCamera(45, w / h, 0.1, 4000);
             updateCameraPos();
 
-            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+            // Opaque canvas: the scene background already fills the view, and skipping
+            // the alpha/stencil buffers saves fill rate on the phone GPU.
+            renderer = new THREE.WebGLRenderer({
+                antialias: true,
+                alpha: false,
+                stencil: false,
+                powerPreference: 'high-performance'
+            });
             renderer.setSize(w, h);
             renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 
@@ -696,7 +690,7 @@
             rackGroup = new THREE.Group();
             scene.add(rackGroup);
 
-            animate();
+            requestRender();
         }
 
         function updateCameraPos() {
@@ -715,6 +709,7 @@
             targetPos.set(0, activeRack.uprightHeight / 2, 0);
             cameraDistance = Math.max(260, Math.max(totalW, activeRack.uprightHeight) * 1.8);
             updateCameraPos();
+            requestRender();
         }
 
         function initTouchGestures() {
@@ -743,6 +738,7 @@
 
                     lastTouchPos = { x: e.touches[0].clientX, y: e.touches[0].clientY };
                     updateCameraPos();
+                    requestRender();
                 } else if (e.touches.length === 2) {
                     const dist = Math.hypot(
                         e.touches[0].clientX - e.touches[1].clientX,
@@ -752,6 +748,7 @@
                     cameraDistance = Math.min(1200, Math.max(100, cameraDistance + deltaDist * 0.8));
                     touchDistanceStart = dist;
                     updateCameraPos();
+                    requestRender();
                 }
             }, { passive: true });
 
@@ -759,98 +756,203 @@
         }
 
         function onWindowResize() {
-            const container = getEl('mobile3DContainer');
-            if (!container || !renderer || !camera) return;
-            const w = container.clientWidth;
-            const h = container.clientHeight;
-            camera.aspect = w / h;
-            camera.updateProjectionMatrix();
-            renderer.setSize(w, h);
+            if (resizeQueued) return;
+            resizeQueued = true;
+            requestAnimationFrame(() => {
+                resizeQueued = false;
+                const container = getEl('mobile3DContainer');
+                if (!container || !renderer || !camera) return;
+                const w = container.clientWidth;
+                const h = container.clientHeight;
+                if (!w || !h) return;
+                camera.aspect = w / h;
+                camera.updateProjectionMatrix();
+                renderer.setSize(w, h);
+                paintRack();
+            });
         }
 
-        function animate() {
-            requestAnimationFrame(animate);
+        function onVisibilityChange() {
+            if (!document.hidden && is3DSpinning) requestRender();
+        }
+
+        // Draw only when the camera, the mesh, or auto-spin actually changes.
+        function requestRender() {
+            needsRender = true;
+            if (document.hidden) return;
+            if (!rafHandle) rafHandle = requestAnimationFrame(onFrame);
+        }
+
+        function onFrame() {
+            rafHandle = 0;
+            if (document.hidden) return;
             if (is3DSpinning && !isInteracting) {
                 cameraAngleY += 0.004;
                 updateCameraPos();
+                needsRender = true;
             }
+            if (needsRender) paintRack();
+            if (is3DSpinning) rafHandle = requestAnimationFrame(onFrame);
+        }
+
+        function paintRack() {
             if (renderer && scene && camera) {
                 renderer.render(scene, camera);
+                needsRender = false;
             }
+        }
+
+        // Coalesce slider and stepper events that land in the same frame.
+        function scheduleRackRebuild() {
+            if (rackRebuildQueued) return;
+            rackRebuildQueued = true;
+            requestAnimationFrame(() => {
+                rackRebuildQueued = false;
+                render3DRackMesh();
+            });
+        }
+
+        function parseColorHex(hexStr, defaultHex) {
+            if (!hexStr) return defaultHex;
+            const cleaned = String(hexStr).replace('#', '');
+            const val = parseInt(cleaned, 16);
+            return isNaN(val) ? defaultHex : val;
+        }
+
+        function boxGeometry(w, h, d) {
+            const key = w + '|' + h + '|' + d;
+            let geo = geoCache.get(key);
+            if (!geo) {
+                geo = new THREE.BoxGeometry(w, h, d);
+                geoCache.set(key, geo);
+                ownedGeos.push(geo);
+            }
+            return geo;
+        }
+
+        function ensureRackMaterials() {
+            const uprightColor = parseColorHex(activeRack.uprightColor, 0x163569);
+            const beamColor = parseColorHex(activeRack.beamColor, 0xe65100);
+            if (!rackMaterials.upright) {
+                rackMaterials.upright = new THREE.MeshStandardMaterial({ color: uprightColor, roughness: 0.4 });
+                rackMaterials.beam = new THREE.MeshStandardMaterial({ color: beamColor, roughness: 0.3 });
+                rackMaterials.safety = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.3, metalness: 0.2 });
+                rackMaterials.wood = new THREE.MeshStandardMaterial({ color: 0xe2c092, roughness: 0.7 });
+                rackMaterials.cardboard = new THREE.MeshStandardMaterial({ color: 0xdcb386, roughness: 0.85 });
+                rackMaterials.galvanized = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.65 });
+                rackMaterials.darkSteel = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5, metalness: 0.5 });
+                rackMaterials.slot = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.9 });
+                rackMaterials.wire = new THREE.LineBasicMaterial({ color: 0x64748b, linewidth: 2 });
+                return;
+            }
+            if (rackMaterials.upright.color.getHex() !== uprightColor) rackMaterials.upright.color.setHex(uprightColor);
+            if (rackMaterials.beam.color.getHex() !== beamColor) rackMaterials.beam.color.setHex(beamColor);
+        }
+
+        function rackGeometrySignature() {
+            const levels = activeRack.beamLevels;
+            let levelKey = '';
+            for (let i = 0; i < levels.length; i++) {
+                levelKey += levels[i].height + '/' + levels[i].faceHeight + ';';
+            }
+            return [
+                activeRack.uprightHeight,
+                activeRack.uprightDepth,
+                activeRack.beamLength,
+                activeRack.baysPerRow,
+                activeRack.isDoubleRow ? 1 : 0,
+                activeRack.rowSpacerLength,
+                activeRack.deckingType,
+                activeRack.hasColumnProtectors ? 1 : 0,
+                showPallets ? 1 : 0,
+                levelKey
+            ].join('|');
+        }
+
+        function clearRackGroup() {
+            const children = rackGroup.children;
+            for (let i = children.length - 1; i >= 0; i--) {
+                const child = children[i];
+                rackGroup.remove(child);
+                // r128 frees the instance buffer when dispose fires after a render.
+                if (child.isInstancedMesh) child.dispose();
+            }
+            for (let i = 0; i < ownedGeos.length; i++) ownedGeos[i].dispose();
+            ownedGeos.length = 0;
+            geoCache.clear();
         }
 
         function render3DRackMesh() {
             if (!scene || !rackGroup) return;
+            ensureRackMaterials();
 
-            while (rackGroup.children.length > 0) {
-                rackGroup.remove(rackGroup.children[0]);
+            const signature = rackGeometrySignature();
+            if (signature === rackMeshSignature) {
+                paintRack();
+                return;
             }
 
-            const parseColorHex = (hexStr, defaultHex) => {
-                if (!hexStr) return defaultHex;
-                const cleaned = hexStr.replace('#', '');
-                const val = parseInt(cleaned, 16);
-                return isNaN(val) ? defaultHex : val;
-            };
+            clearRackGroup();
 
-            const uprightMat = new THREE.MeshStandardMaterial({ color: parseColorHex(activeRack.uprightColor, 0x163569), roughness: 0.4 });
-            const beamMat = new THREE.MeshStandardMaterial({ color: parseColorHex(activeRack.beamColor, 0xe65100), roughness: 0.3 });
-            const safetyYellowMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.3, metalness: 0.2 });
-            const woodMat = new THREE.MeshStandardMaterial({ color: 0xe2c092, roughness: 0.7 });
-            const cardboardMat = new THREE.MeshStandardMaterial({ color: 0xdcb386, roughness: 0.85 });
+            const batches = new Map();
+            const wireVerts = [];
 
-            // Materials for Realistic Decking & Accessories
-            const galvanizedMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.65 });
-            const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5, metalness: 0.5 });
-            const slotMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.9 });
+            function addInstance(geo, mat, x, y, z, lookX, lookY, lookZ) {
+                const key = geo.uuid + ':' + mat.uuid;
+                let batch = batches.get(key);
+                if (!batch) {
+                    batch = { geo: geo, mat: mat, items: [] };
+                    batches.set(key, batch);
+                }
+                if (lookX === undefined) batch.items.push(x, y, z, 0, 0, 0, 0);
+                else batch.items.push(x, y, z, 1, lookX, lookY, lookZ);
+            }
+
+            function addWire(x1, y1, z1, x2, y2, z2) {
+                wireVerts.push(x1, y1, z1, x2, y2, z2);
+            }
+
+            const uprightMat = rackMaterials.upright;
+            const beamMat = rackMaterials.beam;
+            const safetyYellowMat = rackMaterials.safety;
+            const woodMat = rackMaterials.wood;
+            const cardboardMat = rackMaterials.cardboard;
+            const galvanizedMat = rackMaterials.galvanized;
+            const darkSteelMat = rackMaterials.darkSteel;
+            const slotMat = rackMaterials.slot;
 
             const baysCount = activeRack.baysPerRow;
             const bayWidth = activeRack.beamLength;
             const uprightH = activeRack.uprightHeight;
             const depth = activeRack.uprightDepth;
             const colWidth = 3;
+            const deckType = (activeRack.deckingType || '').toLowerCase();
 
             const totalRowWidth = baysCount * bayWidth;
             const numSubRows = activeRack.isDoubleRow ? 2 : 1;
             const flueGap = activeRack.isDoubleRow ? activeRack.rowSpacerLength : 0;
 
-            const horizGeo = new THREE.BoxGeometry(2, 1.5, depth);
-            const colProtectorGeo = new THREE.BoxGeometry(colWidth + 2.5, 18, colWidth + 2.5);
+            const horizGeo = boxGeometry(2, 1.5, depth);
+            const colProtectorGeo = boxGeometry(colWidth + 2.5, 18, colWidth + 2.5);
+            const colGeo = boxGeometry(colWidth + 0.5, uprightH, colWidth + 0.5);
 
             for (let r = 0; r < numSubRows; r++) {
                 const zOffset = r === 0 ? 0 : (depth + flueGap);
 
                 for (let b = 0; b <= baysCount; b++) {
                     const xPos = (b * bayWidth) - (totalRowWidth / 2);
-                    const colGeo = new THREE.BoxGeometry(colWidth + 0.5, uprightH, colWidth + 0.5);
 
-                    const colFront = new THREE.Mesh(colGeo, uprightMat);
-                    colFront.position.set(xPos, uprightH / 2, zOffset + depth / 2);
-                    rackGroup.add(colFront);
-
-                    const colBack = new THREE.Mesh(colGeo, uprightMat);
-                    colBack.position.set(xPos, uprightH / 2, zOffset - depth / 2);
-                    rackGroup.add(colBack);
+                    addInstance(colGeo, uprightMat, xPos, uprightH / 2, zOffset + depth / 2);
+                    addInstance(colGeo, uprightMat, xPos, uprightH / 2, zOffset - depth / 2);
 
                     if (activeRack.hasColumnProtectors) {
-                        const bootFront = new THREE.Mesh(colProtectorGeo, safetyYellowMat);
-                        bootFront.position.set(xPos, 9, zOffset + depth / 2);
-                        rackGroup.add(bootFront);
-
-                        const bootBack = new THREE.Mesh(colProtectorGeo, safetyYellowMat);
-                        bootBack.position.set(xPos, 9, zOffset - depth / 2);
-                        rackGroup.add(bootBack);
+                        addInstance(colProtectorGeo, safetyYellowMat, xPos, 9, zOffset + depth / 2);
+                        addInstance(colProtectorGeo, safetyYellowMat, xPos, 9, zOffset - depth / 2);
                     }
 
-                    const botHoriz = new THREE.Mesh(horizGeo, uprightMat);
-                    botHoriz.position.set(xPos, 6, zOffset);
-                    rackGroup.add(botHoriz);
+                    addInstance(horizGeo, uprightMat, xPos, 6, zOffset);
+                    addInstance(horizGeo, uprightMat, xPos, uprightH - 6, zOffset);
 
-                    const topHoriz = new THREE.Mesh(horizGeo, uprightMat);
-                    topHoriz.position.set(xPos, uprightH - 6, zOffset);
-                    rackGroup.add(topHoriz);
-
-                    // Upright Frame Diagonal and Intermediate Horizontal Cross Bracing
                     const braceSpan = (uprightH - 12);
                     const numPanels = Math.max(2, Math.round(uprightH / 36));
                     const panelH = braceSpan / numPanels;
@@ -860,169 +962,85 @@
                     for (let i = 0; i < numPanels; i++) {
                         const yStart = 6 + i * panelH;
                         const yEnd = 6 + (i + 1) * panelH;
-
                         const startZ = (i % 2 === 0) ? rearZ : pickZ;
                         const endZ = (i % 2 === 0) ? pickZ : rearZ;
-
-                        const p1 = new THREE.Vector3(xPos, yStart, startZ);
-                        const p2 = new THREE.Vector3(xPos, yEnd, endZ);
-
-                        const dist = p1.distanceTo(p2);
-                        const diagGeo = new THREE.BoxGeometry(1.5, 1.5, dist);
-                        const diagMesh = new THREE.Mesh(diagGeo, uprightMat);
-
-                        const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
-                        diagMesh.position.copy(mid);
-                        diagMesh.lookAt(p2);
-                        rackGroup.add(diagMesh);
-
-                        if (i > 0) {
-                            const midHoriz = new THREE.Mesh(horizGeo, uprightMat);
-                            midHoriz.position.set(xPos, yStart, zOffset);
-                            rackGroup.add(midHoriz);
-                        }
+                        const dist = Math.hypot(0, yEnd - yStart, endZ - startZ);
+                        const diagGeo = boxGeometry(1.5, 1.5, dist);
+                        addInstance(
+                            diagGeo, uprightMat,
+                            xPos, (yStart + yEnd) / 2, (startZ + endZ) / 2,
+                            xPos, yEnd, endZ
+                        );
+                        if (i > 0) addInstance(horizGeo, uprightMat, xPos, yStart, zOffset);
                     }
                 }
 
                 for (let b = 0; b < baysCount; b++) {
                     const xStart = (b * bayWidth) - (totalRowWidth / 2);
 
-                    activeRack.beamLevels.forEach(lvl => {
+                    for (let lvlIndex = 0; lvlIndex < activeRack.beamLevels.length; lvlIndex++) {
+                        const lvl = activeRack.beamLevels[lvlIndex];
                         const yPos = lvl.height;
                         const faceH = parseFloat(lvl.faceHeight) || 4;
+                        const beamGeo = boxGeometry(bayWidth - 0.5, faceH, 3.5);
+                        addInstance(beamGeo, beamMat, xStart + bayWidth / 2, yPos, zOffset + depth / 2);
+                        addInstance(beamGeo, beamMat, xStart + bayWidth / 2, yPos, zOffset - depth / 2);
 
-                        const beamGeo = new THREE.BoxGeometry(bayWidth - 0.5, faceH, 3.5);
-                        const frontBeam = new THREE.Mesh(beamGeo, beamMat);
-                        frontBeam.position.set(xStart + bayWidth / 2, yPos, zOffset + depth / 2);
-                        rackGroup.add(frontBeam);
-
-                        const backBeam = new THREE.Mesh(beamGeo, beamMat);
-                        backBeam.position.set(xStart + bayWidth / 2, yPos, zOffset - depth / 2);
-                        rackGroup.add(backBeam);
-
-                        // RENDER REALISTIC DECKING TYPES
-                        const deckType = (activeRack.deckingType || '').toLowerCase();
-                        
                         if (deckType.includes('prodeck') || deckType.includes('punched')) {
-                            // REALISTIC PRODECK PUNCHED STEEL DECKING
-                            const proGroup = new THREE.Group();
                             const numPanels = Math.max(3, Math.round(bayWidth / 24));
                             const panelW = (bayWidth - 0.8) / numPanels;
                             const panelDepth = depth + 0.8;
-
-                            const panelGeo = new THREE.BoxGeometry(panelW - 0.3, 1.1, panelDepth);
-                            const lipGeo = new THREE.BoxGeometry(panelW - 0.3, 1.6, 0.8);
-                            const slotGeo = new THREE.BoxGeometry(panelW - 1.2, 0.12, 1.6);
-
+                            const panelGeo = boxGeometry(panelW - 0.3, 1.1, panelDepth);
+                            const lipGeo = boxGeometry(panelW - 0.3, 1.6, 0.8);
+                            const slotGeo = boxGeometry(panelW - 1.2, 0.12, 1.6);
                             const numSlotRows = Math.max(5, Math.round(depth / 7));
 
                             for (let p = 0; p < numPanels; p++) {
                                 const px = xStart + 0.4 + (p + 0.5) * panelW;
-
-                                // Main Modular Steel Panel
-                                const panelMesh = new THREE.Mesh(panelGeo, galvanizedMat);
-                                panelMesh.position.set(px, yPos + faceH / 2 + 0.55, zOffset);
-                                proGroup.add(panelMesh);
-
-                                // Front & Rear Seat Flanges over beams
-                                const frontLip = new THREE.Mesh(lipGeo, darkSteelMat);
-                                frontLip.position.set(px, yPos + faceH / 2 - 0.2, zOffset + depth / 2 + 0.3);
-                                proGroup.add(frontLip);
-
-                                const rearLip = new THREE.Mesh(lipGeo, darkSteelMat);
-                                rearLip.position.set(px, yPos + faceH / 2 - 0.2, zOffset - depth / 2 - 0.3);
-                                proGroup.add(rearLip);
-
-                                // Embossed Punch Slots
+                                addInstance(panelGeo, galvanizedMat, px, yPos + faceH / 2 + 0.55, zOffset);
+                                addInstance(lipGeo, darkSteelMat, px, yPos + faceH / 2 - 0.2, zOffset + depth / 2 + 0.3);
+                                addInstance(lipGeo, darkSteelMat, px, yPos + faceH / 2 - 0.2, zOffset - depth / 2 - 0.3);
                                 for (let s = 0; s < numSlotRows; s++) {
                                     const sz = zOffset - depth / 2 + 3 + (s * (depth - 6) / (numSlotRows - 1));
-                                    const slotMesh = new THREE.Mesh(slotGeo, slotMat);
-                                    slotMesh.position.set(px, yPos + faceH / 2 + 1.12, sz);
-                                    proGroup.add(slotMesh);
+                                    addInstance(slotGeo, slotMat, px, yPos + faceH / 2 + 1.12, sz);
                                 }
                             }
-                            rackGroup.add(proGroup);
-
                         } else if (deckType.includes('support') || deckType.includes('bar')) {
-                            // REALISTIC PALLET SUPPORT BARS
-                            const barGroup = new THREE.Group();
                             const numBars = bayWidth >= 120 ? 4 : (bayWidth >= 96 ? 3 : 2);
                             const barSpacing = (bayWidth - 8) / (numBars - 1 || 1);
-
-                            const barGeo = new THREE.BoxGeometry(2.2, 1.6, depth - 0.5);
-                            const flangeGeo = new THREE.BoxGeometry(3.6, 0.5, 3.2);
-
+                            const barGeo = boxGeometry(2.2, 1.6, depth - 0.5);
+                            const flangeGeo = boxGeometry(3.6, 0.5, 3.2);
                             for (let i = 0; i < numBars; i++) {
                                 const bx = xStart + 4 + (i * barSpacing);
-
-                                // Main Hat-Channel Support Bar
-                                const barMesh = new THREE.Mesh(barGeo, darkSteelMat);
-                                barMesh.position.set(bx, yPos + faceH / 2 - 0.3, zOffset);
-                                barGroup.add(barMesh);
-
-                                // Front & Rear Hook Flanges
-                                const frontFlange = new THREE.Mesh(flangeGeo, galvanizedMat);
-                                frontFlange.position.set(bx, yPos + faceH / 2 + 0.25, zOffset + depth / 2 - 0.5);
-                                barGroup.add(frontFlange);
-
-                                const rearFlange = new THREE.Mesh(flangeGeo, galvanizedMat);
-                                rearFlange.position.set(bx, yPos + faceH / 2 + 0.25, zOffset - depth / 2 + 0.5);
-                                barGroup.add(rearFlange);
+                                addInstance(barGeo, darkSteelMat, bx, yPos + faceH / 2 - 0.3, zOffset);
+                                addInstance(flangeGeo, galvanizedMat, bx, yPos + faceH / 2 + 0.25, zOffset + depth / 2 - 0.5);
+                                addInstance(flangeGeo, galvanizedMat, bx, yPos + faceH / 2 + 0.25, zOffset - depth / 2 + 0.5);
                             }
-                            rackGroup.add(barGroup);
-
                         } else if (deckType.includes('wire') || deckType.includes('mesh')) {
-                            // REALISTIC WIRE MESH DECKING
-                            const deckGroup = new THREE.Group();
-                            const wireColor = 0x64748b;
-                            
-                            const lineMat = new THREE.LineBasicMaterial({ color: wireColor, linewidth: 2 });
+                            const waterfallGeo = boxGeometry(bayWidth - 1, 1.8, 0.8);
+                            addInstance(waterfallGeo, darkSteelMat, xStart + bayWidth / 2, yPos + faceH / 2 - 0.6, zOffset + depth / 2 + 0.4);
+                            addInstance(waterfallGeo, darkSteelMat, xStart + bayWidth / 2, yPos + faceH / 2 - 0.6, zOffset - depth / 2 - 0.4);
 
-                            // Front & Rear Waterfall Lips hanging over step beams
-                            const waterfallGeo = new THREE.BoxGeometry(bayWidth - 1, 1.8, 0.8);
-                            const frontLip = new THREE.Mesh(waterfallGeo, darkSteelMat);
-                            frontLip.position.set(xStart + bayWidth / 2, yPos + faceH / 2 - 0.6, zOffset + depth / 2 + 0.4);
-                            deckGroup.add(frontLip);
-
-                            const rearLip = new THREE.Mesh(waterfallGeo, darkSteelMat);
-                            rearLip.position.set(xStart + bayWidth / 2, yPos + faceH / 2 - 0.6, zOffset - depth / 2 - 0.4);
-                            deckGroup.add(rearLip);
-
-                            // Flared Inverted U-Support Channels spanning front-to-back across depth
                             const numSupports = Math.max(3, Math.round(bayWidth / 22));
-                            const supportGeo = new THREE.BoxGeometry(1.8, 1.1, depth);
+                            const supportGeo = boxGeometry(1.8, 1.1, depth);
                             for (let c = 0; c <= numSupports; c++) {
                                 const cx = xStart + 2 + (c * (bayWidth - 4) / numSupports);
-                                const supportMesh = new THREE.Mesh(supportGeo, galvanizedMat);
-                                supportMesh.position.set(cx, yPos + faceH / 2 - 0.4, zOffset);
-                                deckGroup.add(supportMesh);
+                                addInstance(supportGeo, galvanizedMat, cx, yPos + faceH / 2 - 0.4, zOffset);
                             }
 
-                            // Wire Mesh Grid Lines
-                            const gridGeo = new THREE.BufferGeometry();
-                            const vertices = [];
-                            
+                            const yWire = yPos + faceH / 2 + 0.2;
                             const numCrossWires = Math.max(10, Math.round(bayWidth / 4));
                             for (let w = 0; w <= numCrossWires; w++) {
                                 const wx = xStart + 0.5 + (w * (bayWidth - 1) / numCrossWires);
-                                vertices.push(wx, yPos + faceH / 2 + 0.2, zOffset - depth / 2);
-                                vertices.push(wx, yPos + faceH / 2 + 0.2, zOffset + depth / 2);
+                                addWire(wx, yWire, zOffset - depth / 2, wx, yWire, zOffset + depth / 2);
                             }
-
                             const numLongWires = Math.max(7, Math.round(depth / 3.8));
                             for (let lw = 0; lw <= numLongWires; lw++) {
                                 const lz = zOffset - depth / 2 + (lw * depth / numLongWires);
-                                vertices.push(xStart + 0.5, yPos + faceH / 2 + 0.2, lz);
-                                vertices.push(xStart + bayWidth - 0.5, yPos + faceH / 2 + 0.2, lz);
+                                addWire(xStart + 0.5, yWire, lz, xStart + bayWidth - 0.5, yWire, lz);
                             }
-
-                            gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-                            const wireLines = new THREE.LineSegments(gridGeo, lineMat);
-                            deckGroup.add(wireLines);
-
-                            rackGroup.add(deckGroup);
                         }
-                    });
+                    }
 
                     if (showPallets) {
                         const palletsPerBay = bayWidth >= 144 ? 3 : 2;
@@ -1030,41 +1048,57 @@
                         const palletGap = 3.0;
                         const palletW = (bayWidth - (2 * colMargin) - ((palletsPerBay - 1) * palletGap)) / palletsPerBay;
                         const palletDepth = depth + 1.0;
-
                         const numStorageTiers = activeRack.beamLevels.length + 1;
+                        const palletTopGeo = boxGeometry(palletW, 1.2, palletDepth);
 
                         for (let k = 0; k < numStorageTiers; k++) {
                             const yPalletBottom = (k === 0) ? 0 : activeRack.beamLevels[k - 1].height + 2;
                             const yTargetTop = (k < activeRack.beamLevels.length) ? (activeRack.beamLevels[k].height - 2) : (yPalletBottom + 48);
-
                             const cargoH = yTargetTop - yPalletBottom - 4.5;
                             if (cargoH < 8) continue;
-
-                            const palletTopGeo = new THREE.BoxGeometry(palletW, 1.2, palletDepth);
-                            const cargoGeo = new THREE.BoxGeometry(palletW - 0.8, cargoH, palletDepth - 0.8);
-
+                            const cargoGeo = boxGeometry(palletW - 0.8, cargoH, palletDepth - 0.8);
                             for (let p = 0; p < palletsPerBay; p++) {
                                 const px = xStart + colMargin + (p * (palletW + palletGap)) + (palletW / 2);
-                                const palletSubGroup = new THREE.Group();
-
-                                const palletMesh = new THREE.Mesh(palletTopGeo, woodMat);
-                                palletMesh.position.set(0, 0.6, 0);
-                                palletSubGroup.add(palletMesh);
-
-                                const cargoMesh = new THREE.Mesh(cargoGeo, cardboardMat);
-                                cargoMesh.position.set(0, 1.2 + cargoH / 2, 0);
-                                palletSubGroup.add(cargoMesh);
-
-                                palletSubGroup.position.set(px, yPalletBottom, zOffset);
-                                rackGroup.add(palletSubGroup);
+                                addInstance(palletTopGeo, woodMat, px, yPalletBottom + 0.6, zOffset);
+                                addInstance(cargoGeo, cardboardMat, px, yPalletBottom + 1.2 + cargoH / 2, zOffset);
                             }
                         }
                     }
                 }
             }
 
+            batches.forEach((batch) => {
+                const stride = 7;
+                const n = batch.items.length / stride;
+                if (!n) return;
+                const mesh = new THREE.InstancedMesh(batch.geo, batch.mat, n);
+                mesh.matrixAutoUpdate = false;
+                const items = batch.items;
+                for (let i = 0, o = 0; i < n; i++, o += stride) {
+                    _dummy.position.set(items[o], items[o + 1], items[o + 2]);
+                    _dummy.rotation.set(0, 0, 0);
+                    _dummy.scale.set(1, 1, 1);
+                    if (items[o + 3]) _dummy.lookAt(items[o + 4], items[o + 5], items[o + 6]);
+                    _dummy.updateMatrix();
+                    mesh.setMatrixAt(i, _dummy.matrix);
+                }
+                mesh.instanceMatrix.needsUpdate = true;
+                rackGroup.add(mesh);
+            });
+
+            if (wireVerts.length) {
+                const wireGeo = new THREE.BufferGeometry();
+                wireGeo.setAttribute('position', new THREE.Float32BufferAttribute(wireVerts, 3));
+                ownedGeos.push(wireGeo);
+                const wires = new THREE.LineSegments(wireGeo, rackMaterials.wire);
+                wires.matrixAutoUpdate = false;
+                rackGroup.add(wires);
+            }
+
+            rackMeshSignature = signature;
             targetPos.set(0, uprightH / 2, 0);
             updateCameraPos();
+            paintRack();
         }
 
         function saveCurrentFieldLog() {
@@ -1160,7 +1194,7 @@
             loadRackInputsToUI();
             renderBeamLevelsList();
             updateCapacityHUD();
-            render3DRackMesh();
+            scheduleRackRebuild();
             toggleSavedLogsModal();
             showToast('Loaded inspection log into workspace!');
         }
@@ -1185,8 +1219,25 @@
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
             showToast('Exported CSV logs file!');
         }
+
+        function bootMobileApp() {
+            initMobile3D();
+            loadRackInputsToUI();
+            renderBeamLevelsList();
+            updateCapacityHUD();
+            render3DRackMesh();
+            window.addEventListener('resize', onWindowResize);
+            document.addEventListener('visibilitychange', onVisibilityChange);
+            initTouchGestures();
+            requestAnimationFrame(onWindowResize);
+            if (document.fonts && document.fonts.ready) {
+                document.fonts.ready.then(onWindowResize);
+            }
+        }
+        bootMobileApp();
     </script>
 </body>
 </html>
