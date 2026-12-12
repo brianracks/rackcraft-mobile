@@ -6,7 +6,7 @@
     <title>RackCraft Mobile 3D - Pallet Rack Field Configurator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" href="vendor/three.r128.min.js?v=16" as="script">
+    <link rel="preload" href="vendor/three.r128.min.js?v=17" as="script">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
     <style>
         body {
@@ -401,6 +401,27 @@
                     </button>
                 </div>
 
+                <div class="bg-slate-950/80 p-3 rounded-xl border border-cyan-800 space-y-2">
+                    <span class="text-[11px] font-bold uppercase tracking-wider text-cyan-400 block">Cloud Save (Supabase)</span>
+                    <div id="cloudSignedOut" class="space-y-2">
+                        <input type="email" id="cloudEmail" placeholder="Email" autocomplete="email" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-white text-xs font-semibold focus:border-cyan-500 focus:outline-none">
+                        <input type="password" id="cloudPassword" placeholder="Password" autocomplete="current-password" class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-white text-xs font-semibold focus:border-cyan-500 focus:outline-none">
+                        <div class="grid grid-cols-2 gap-2">
+                            <button onclick="cloudSignIn()" class="bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs py-2 rounded-lg">Sign In</button>
+                            <button onclick="cloudSignUp()" class="bg-slate-800 hover:bg-slate-700 text-cyan-300 font-bold text-xs py-2 rounded-lg border border-slate-700">Create Account</button>
+                        </div>
+                    </div>
+                    <div id="cloudSignedIn" class="hidden space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <span id="cloudUserEmail" class="text-[11px] text-slate-300 truncate"></span>
+                            <button onclick="cloudSignOut()" class="bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-[10px] px-2 py-1 rounded-lg border border-slate-700">Sign Out</button>
+                        </div>
+                        <button onclick="cloudSaveDesign()" class="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs py-2 rounded-lg">Save Design to Cloud</button>
+                        <div id="cloudDesignsList" class="space-y-1"></div>
+                    </div>
+                    <p id="cloudStatus" class="text-[10px] text-slate-500">Signed out. Cloud designs are private to your account.</p>
+                </div>
+
                 <div class="bg-slate-950/80 p-3 rounded-xl border border-slate-800 space-y-2">
                     <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-400 block">Bill of Materials — Current Design</span>
                     <div id="bomList" class="space-y-1"></div>
@@ -450,7 +471,8 @@
         <span id="toastMessage">Action completed successfully!</span>
     </div>
 
-    <script src="vendor/three.r128.min.js?v=16"></script>
+    <script src="vendor/three.r128.min.js?v=17"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script>
         // DOM Helpers
         function getEl(id) { return document.getElementById(id); }
@@ -2305,6 +2327,136 @@
             showToast('Exported CSV logs file!');
         }
 
+
+        // ---- Cloud save (Supabase) ----
+        // Publishable key is public by design; Row Level Security protects rows.
+        const SUPABASE_URL = 'https://snivyxhblyoaswhlcwim.supabase.co';
+        const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_sDf-fMYw0mOmao_Ua6zXWw_4qDPVAJL';
+        let supabaseClient = null;
+        let cloudUser = null;
+        let cloudDesigns = [];
+
+        function cloudStatus(msg) { const el = getEl('cloudStatus'); if (el) el.textContent = msg; }
+
+        function initCloud() {
+            if (!window.supabase) { cloudStatus('Cloud library failed to load (offline?). Local save still works.'); return; }
+            supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+            supabaseClient.auth.onAuthStateChange((_event, session) => {
+                cloudUser = session ? session.user : null;
+                renderCloudUI();
+                if (cloudUser) cloudListDesigns();
+            });
+            supabaseClient.auth.getSession().then(({ data }) => {
+                cloudUser = data.session ? data.session.user : null;
+                renderCloudUI();
+                if (cloudUser) cloudListDesigns();
+            });
+        }
+
+        function renderCloudUI() {
+            const out = getEl('cloudSignedOut'), inn = getEl('cloudSignedIn');
+            if (!out || !inn) return;
+            out.classList.toggle('hidden', !!cloudUser);
+            inn.classList.toggle('hidden', !cloudUser);
+            if (cloudUser) {
+                getEl('cloudUserEmail').textContent = cloudUser.email || '';
+                cloudStatus('Signed in. Designs you save are visible only to your account.');
+            } else {
+                cloudStatus('Signed out. Cloud designs are private to your account.');
+            }
+        }
+
+        async function cloudSignIn() {
+            if (!supabaseClient) return;
+            const email = getEl('cloudEmail').value.trim();
+            const password = getEl('cloudPassword').value;
+            if (!email || !password) { cloudStatus('Enter email and password.'); return; }
+            cloudStatus('Signing in...');
+            const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
+            if (error) cloudStatus('Sign-in failed: ' + error.message);
+        }
+
+        async function cloudSignUp() {
+            if (!supabaseClient) return;
+            const email = getEl('cloudEmail').value.trim();
+            const password = getEl('cloudPassword').value;
+            if (!email || !password) { cloudStatus('Enter email and password.'); return; }
+            cloudStatus('Creating account...');
+            const { data, error } = await supabaseClient.auth.signUp({ email, password });
+            if (error) { cloudStatus('Sign-up failed: ' + error.message); return; }
+            cloudStatus(data.session ? 'Account created and signed in.' : 'Account created. Check your email to confirm, then sign in.');
+        }
+
+        async function cloudSignOut() {
+            if (!supabaseClient) return;
+            await supabaseClient.auth.signOut();
+            cloudDesigns = [];
+            renderCloudDesigns();
+        }
+
+        async function cloudSaveDesign() {
+            if (!supabaseClient || !cloudUser) { cloudStatus('Sign in first.'); return; }
+            ensureBayLevels(); syncBeamLevelsMirror();
+            const name = getEl('txtProjectName')?.value || activeRack.projectName || 'Untitled design';
+            cloudStatus('Saving to cloud...');
+            const { error } = await supabaseClient.from('designs').insert({
+                user_id: cloudUser.id,
+                name: name,
+                config: JSON.parse(JSON.stringify(activeRack))
+            });
+            if (error) { cloudStatus('Cloud save failed: ' + error.message); return; }
+            cloudStatus('Saved "' + name + '" to cloud.');
+            showToast('Design saved to cloud!');
+            cloudListDesigns();
+        }
+
+        async function cloudListDesigns() {
+            if (!supabaseClient || !cloudUser) return;
+            const { data, error } = await supabaseClient
+                .from('designs')
+                .select('id, name, config, created_at')
+                .order('created_at', { ascending: false })
+                .limit(20);
+            if (error) { cloudStatus('Could not list cloud designs: ' + error.message); return; }
+            cloudDesigns = data || [];
+            renderCloudDesigns();
+        }
+
+        function renderCloudDesigns() {
+            const list = getEl('cloudDesignsList');
+            if (!list) return;
+            if (!cloudDesigns.length) {
+                list.innerHTML = '<p class="text-[10px] text-slate-500">No cloud designs yet.</p>';
+                return;
+            }
+            list.innerHTML = cloudDesigns.map(d =>
+                '<button onclick="cloudLoadDesign(\'' + d.id + '\')" class="w-full text-left bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg px-2 py-1.5">' +
+                '<span class="block text-xs font-bold text-cyan-300 truncate">' + escapeHtml(d.name || 'Untitled') + '</span>' +
+                '<span class="block text-[10px] text-slate-500">' + new Date(d.created_at).toLocaleString() + '</span></button>'
+            ).join('');
+        }
+
+        function escapeHtml(str) {
+            return String(str).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        }
+
+        function cloudLoadDesign(id) {
+            const d = cloudDesigns.find(x => x.id === id);
+            if (!d || !d.config) return;
+            activeRack = JSON.parse(JSON.stringify(d.config));
+            if (d.name) activeRack.projectName = d.name;
+            selectedBayIndex = 0;
+            selectedLevelIndex = -1;
+            ensureBayLevels();
+            loadRackInputsToUI();
+            renderBeamLevelsList();
+            updateCapacityHUD();
+            scheduleRackRebuild();
+            renderBOM();
+            scheduleAutosave();
+            showToast('Loaded cloud design "' + (d.name || 'Untitled') + '"');
+        }
+
         function bootMobileApp() {
             loadPersistedLogs();
             restoreAutosavedDesign();
@@ -2320,6 +2472,7 @@
             const projInput = getEl('txtProjectName');
             if (projInput) projInput.addEventListener('input', scheduleAutosave);
             renderBOM();
+            initCloud();
             resetHistoryBaseline();
             document.addEventListener('keydown', (e) => {
                 if (!(e.ctrlKey || e.metaKey)) return;
