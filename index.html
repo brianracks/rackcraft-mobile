@@ -6,7 +6,7 @@
     <title>RackCraft Mobile 3D - Pallet Rack Field Configurator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" href="vendor/three.r128.min.js?v=11" as="script">
+    <link rel="preload" href="vendor/three.r128.min.js?v=12" as="script">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
     <style>
         body {
@@ -62,7 +62,7 @@
         }
     </style>
     <!-- Precompiled utilities. ?v= matches CACHE_VERSION in sw.js. -->
-    <link rel="stylesheet" href="rackcraft.css?v=11">
+    <link rel="stylesheet" href="rackcraft.css?v=12">
 </head>
 <body class="h-full flex flex-col overflow-hidden bg-slate-950 text-slate-100">
 
@@ -389,6 +389,17 @@
                         <svg class="icon" viewBox="0 0 448 512" aria-hidden="true" focusable="false"><path d="M64 32C28.7 32 0 60.7 0 96V416c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V173.3c0-17-6.7-33.3-18.7-45.3L352 50.7C340 38.7 323.7 32 306.7 32H64zm0 96c0-17.7 14.3-32 32-32H288c17.7 0 32 14.3 32 32v64c0 17.7-14.3 32-32 32H96c-17.7 0-32-14.3-32-32V128zM224 288a64 64 0 1 1 0 128 64 64 0 1 1 0-128z"/></svg> Save Configuration to Field Log
                     </button>
                 </div>
+
+                <div class="bg-slate-950/80 p-3 rounded-xl border border-slate-800 space-y-2">
+                    <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-400 block">Bill of Materials — Current Design</span>
+                    <div id="bomList" class="space-y-1"></div>
+                    <div class="grid gap-2 pt-1" style="grid-template-columns:repeat(3,1fr)">
+                        <button onclick="copyBOM()" class="bg-slate-800 hover:bg-slate-700 text-emerald-400 font-bold text-xs px-2 py-2 rounded-lg border border-slate-700">Copy BOM</button>
+                        <button onclick="shareBOM()" class="bg-slate-800 hover:bg-slate-700 text-emerald-400 font-bold text-xs px-2 py-2 rounded-lg border border-slate-700">Share</button>
+                        <button onclick="downloadBOMCSV()" class="bg-slate-800 hover:bg-slate-700 text-emerald-400 font-bold text-xs px-2 py-2 rounded-lg border border-slate-700">CSV</button>
+                    </div>
+                    <p class="text-[10px] text-slate-500">Counts from the current configuration. Verify anchor/spacer assumptions before ordering.</p>
+                </div>
             </div>
 
         </div>
@@ -428,7 +439,7 @@
         <span id="toastMessage">Action completed successfully!</span>
     </div>
 
-    <script src="vendor/three.r128.min.js?v=11"></script>
+    <script src="vendor/three.r128.min.js?v=12"></script>
     <script>
         // DOM Helpers
         function getEl(id) { return document.getElementById(id); }
@@ -713,6 +724,7 @@
             document.querySelectorAll('.tab-pane').forEach(p => p.classList.add('hidden'));
             const targetPane = getEl(tabId);
             if (targetPane) targetPane.classList.remove('hidden');
+            if (tabId === 'tab-log') renderBOM();
         }
 
         function loadRackInputsToUI() {
@@ -1282,6 +1294,7 @@
 
         // Coalesce slider and stepper events that land in the same frame.
         function scheduleRackRebuild() {
+            scheduleAutosave();
             if (rackRebuildQueued) return;
             rackRebuildQueued = true;
             requestAnimationFrame(() => {
@@ -1628,6 +1641,216 @@
             paintRack();
         }
 
+        // ---- Persistence (localStorage; fail silently if unavailable) ----
+        const LOGS_KEY = 'rackcraft.logs.v1';
+        const CURRENT_KEY = 'rackcraft.current.v1';
+        let storageWarned = false;
+
+        function storageGet(key) {
+            try {
+                const raw = window.localStorage.getItem(key);
+                return raw ? JSON.parse(raw) : null;
+            } catch (e) { return null; }
+        }
+
+        function storageSet(key, value) {
+            try {
+                window.localStorage.setItem(key, JSON.stringify(value));
+                return true;
+            } catch (e) {
+                if (!storageWarned) {
+                    storageWarned = true;
+                    showToast('Storage full/unavailable — design not saved on device.', true);
+                }
+                return false;
+            }
+        }
+
+        function persistLogs() { storageSet(LOGS_KEY, savedFieldLogs); }
+
+        function loadPersistedLogs() {
+            const logs = storageGet(LOGS_KEY);
+            if (Array.isArray(logs)) {
+                savedFieldLogs = logs.filter(l => l && l.id && l.rackSpecs);
+            }
+        }
+
+        let autosaveTimer = 0;
+        function scheduleAutosave() {
+            if (autosaveTimer) clearTimeout(autosaveTimer);
+            autosaveTimer = setTimeout(() => {
+                autosaveTimer = 0;
+                ensureBayLevels();
+                syncBeamLevelsMirror();
+                storageSet(CURRENT_KEY, {
+                    rackSpecs: JSON.parse(JSON.stringify(activeRack)),
+                    selectedBayIndex: selectedBayIndex,
+                    projectName: getEl('txtProjectName')?.value || activeRack.projectName || '',
+                    savedAt: new Date().toISOString()
+                });
+            }, 500);
+        }
+
+        function restoreAutosavedDesign() {
+            const saved = storageGet(CURRENT_KEY);
+            if (!saved || !saved.rackSpecs) return false;
+            activeRack = saved.rackSpecs;
+            if (saved.projectName) activeRack.projectName = saved.projectName;
+            ensureBayLevels(); // migrates legacy uniform beamLevels
+            selectedBayIndex = Math.max(0, Math.min(activeRack.baysPerRow - 1,
+                saved.selectedBayIndex || 0));
+            selectedLevelIndex = -1;
+            return true;
+        }
+
+        // ---- Bill of materials ----
+        // Pure: rack -> [{item, spec, qty, unit}]. Assumptions:
+        // - 2 beams (front+rear) per level per bay per sub-row.
+        // - Decking panels/bars per level-bay-subrow match render counts:
+        //   prodeck panels max(3, round(beam/24)); wire decks 3 @144"+ else 2;
+        //   support bars 4 @144"+, 3 @96"+, else 2.
+        // - Row spacers (double row): 2 per frame line (top + mid).
+        // - Anchors: 2 per post, 2 posts per frame = 4 per frame.
+        // - Column protectors: 1 per post = 2 per frame.
+        function computeBOM(rack) {
+            const bays = rack.baysPerRow || 1;
+            const subRows = rack.isDoubleRow ? 2 : 1;
+            const frames = (bays + 1) * subRows;
+            let bayLevels = rack.bayLevels;
+            if (!Array.isArray(bayLevels) || bayLevels.length !== bays) {
+                const uniform = rack.beamLevels || [];
+                bayLevels = Array.from({ length: bays }, (_, i) =>
+                    (bayLevels && bayLevels[i]) || uniform);
+            }
+            const totalLevels = bayLevels.reduce((a, l) => a + l.length, 0);
+            const levelBays = totalLevels * subRows; // level-bay-subrows
+            const items = [];
+            items.push({ item: 'Upright frames',
+                spec: `${rack.uprightHeight}"H × ${rack.uprightDepth}"D`, qty: frames, unit: 'ea' });
+
+            const beamGroups = new Map();
+            bayLevels.forEach(levels => levels.forEach(l => {
+                const face = parseFloat(l.faceHeight) || rack.beamFaceHeight || 4;
+                beamGroups.set(face, (beamGroups.get(face) || 0) + 2 * subRows);
+            }));
+            [...beamGroups.keys()].sort((a, b) => a - b).forEach(face => {
+                items.push({ item: 'Beams',
+                    spec: `${rack.beamLength}" × ${face}" face`,
+                    qty: beamGroups.get(face), unit: 'ea' });
+            });
+
+            const deck = (rack.deckingType || '').toLowerCase();
+            if (levelBays > 0 && deck && !deck.includes('none') && !deck.includes('open')) {
+                if (deck.includes('prodeck') || deck.includes('punched')) {
+                    const panels = Math.max(3, Math.round(rack.beamLength / 24));
+                    items.push({ item: 'ProDeck panels',
+                        spec: `${panels}/level-bay, ${rack.uprightDepth}"D`,
+                        qty: panels * levelBays, unit: 'ea' });
+                } else if (deck.includes('support') || deck.includes('bar')) {
+                    const bars = rack.beamLength >= 144 ? 4 : (rack.beamLength >= 96 ? 3 : 2);
+                    items.push({ item: 'Pallet support bars',
+                        spec: `${bars}/level-bay, ${rack.uprightDepth}"D`,
+                        qty: bars * levelBays, unit: 'ea' });
+                } else { // wire decking
+                    const decks = rack.beamLength >= 144 ? 3 : 2;
+                    items.push({ item: 'Wire decks',
+                        spec: `${decks}/level-bay, ${rack.uprightDepth}"D`,
+                        qty: decks * levelBays, unit: 'ea' });
+                }
+            }
+
+            if (rack.isDoubleRow) {
+                items.push({ item: 'Row spacers',
+                    spec: `${rack.rowSpacerLength}" (2/frame line)`,
+                    qty: (bays + 1) * 2, unit: 'ea' });
+            }
+            if (rack.hasColumnProtectors) {
+                items.push({ item: 'Column protectors',
+                    spec: '12"H (1/post)', qty: frames * 2, unit: 'ea' });
+            }
+            items.push({ item: 'Anchor bolts',
+                spec: '2/post, 4/frame', qty: frames * 4, unit: 'ea' });
+
+            const posPerBay = rack.beamLength >= 144 ? 3 : 2;
+            items.push({ item: 'Pallet positions (summary)',
+                spec: `${posPerBay}/level-bay`, qty: posPerBay * levelBays, unit: 'pos' });
+            return items;
+        }
+
+        function bomText() {
+            ensureBayLevels();
+            const project = getEl('txtProjectName')?.value || activeRack.projectName || 'Unassigned Project';
+            const counts = bayLevelCounts(activeRack);
+            const lines = [
+                `RackCraft BOM — ${project}`,
+                new Date().toLocaleDateString(),
+                `${activeRack.baysPerRow} bay(s)${activeRack.isDoubleRow ? ' double row' : ''}, ` +
+                `${activeRack.uprightHeight}"H × ${activeRack.uprightDepth}"D frames, ` +
+                `${activeRack.beamLength}" beams, levels/bay ${counts.join('/')}`,
+                ''
+            ];
+            computeBOM(activeRack).forEach(it => {
+                lines.push(`${it.qty} × ${it.item} — ${it.spec}`);
+            });
+            return lines.join('\n');
+        }
+
+        function renderBOM() {
+            const el = getEl('bomList');
+            if (!el) return;
+            ensureBayLevels();
+            el.innerHTML = computeBOM(activeRack).map(it => `
+                <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg border border-slate-800">
+                    <span class="text-[11px] text-slate-200 font-semibold">${it.item}
+                        <span class="text-slate-400 font-normal">${it.spec}</span></span>
+                    <span class="text-[11px] font-mono font-bold text-emerald-400">${it.qty} ${it.unit}</span>
+                </div>`).join('');
+        }
+
+        async function copyBOM() {
+            const text = bomText();
+            try {
+                await navigator.clipboard.writeText(text);
+                showToast('BOM copied!');
+            } catch (e) {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                document.body.appendChild(ta);
+                ta.select();
+                try { document.execCommand('copy'); showToast('BOM copied!'); }
+                catch (e2) { showToast('Copy failed — use CSV instead.', true); }
+                document.body.removeChild(ta);
+            }
+        }
+
+        async function shareBOM() {
+            const text = bomText();
+            if (navigator.share) {
+                try { await navigator.share({ title: 'RackCraft BOM', text: text }); }
+                catch (e) { /* user cancelled */ }
+            } else {
+                copyBOM();
+            }
+        }
+
+        function downloadBOMCSV() {
+            ensureBayLevels();
+            let csv = 'Qty,Unit,Item,Spec\n';
+            computeBOM(activeRack).forEach(it => {
+                csv += `${it.qty},"${it.unit}","${it.item}","${it.spec}"\n`;
+            });
+            const blob = new Blob([csv], { type: 'text/csv' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'RackCraft_BOM.csv';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            showToast('BOM CSV downloaded!');
+        }
+
         function saveCurrentFieldLog() {
             ensureBayLevels();
             syncBeamLevelsMirror();
@@ -1647,6 +1870,7 @@
             };
 
             savedFieldLogs.unshift(logEntry);
+            persistLogs();
             renderSavedLogsModal();
             showToast('Field Inspection Log Saved Successfully!');
         }
@@ -1705,6 +1929,7 @@
 
         function deleteFieldLog(logId) {
             savedFieldLogs = savedFieldLogs.filter(l => l.id !== logId);
+            persistLogs();
             renderSavedLogsModal();
             showToast('Inspection log deleted');
         }
@@ -1712,6 +1937,7 @@
         function clearAllFieldLogs() {
             if (savedFieldLogs.length === 0) return;
             savedFieldLogs = [];
+            persistLogs();
             renderSavedLogsModal();
             showToast('All saved logs cleared');
         }
@@ -1758,6 +1984,8 @@
         }
 
         function bootMobileApp() {
+            loadPersistedLogs();
+            restoreAutosavedDesign();
             ensureBayLevels();
             initMobile3D();
             loadRackInputsToUI();
@@ -1767,6 +1995,9 @@
             window.addEventListener('resize', onWindowResize);
             document.addEventListener('visibilitychange', onVisibilityChange);
             initTouchGestures();
+            const projInput = getEl('txtProjectName');
+            if (projInput) projInput.addEventListener('input', scheduleAutosave);
+            renderBOM();
             requestAnimationFrame(onWindowResize);
             if (document.fonts && document.fonts.ready) {
                 document.fonts.ready.then(onWindowResize);
