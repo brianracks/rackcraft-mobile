@@ -23,3 +23,7 @@ export { InstancedMesh } from 'three/src/objects/InstancedMesh.js';
 export { LineSegments } from 'three/src/objects/LineSegments.js';
 export { Object3D } from 'three/src/core/Object3D.js';
 export { Vector3 } from 'three/src/math/Vector3.js';
+export { Mesh } from 'three/src/objects/Mesh.js';
+export { MeshBasicMaterial } from 'three/src/materials/MeshBasicMaterial.js';
+export { Raycaster } from 'three/src/core/Raycaster.js';
+export { EdgesGeometry } from 'three/src/geometries/EdgesGeometry.js';
