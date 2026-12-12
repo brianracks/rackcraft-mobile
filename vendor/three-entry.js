@@ -27,3 +27,4 @@ export { Mesh } from 'three/src/objects/Mesh.js';
 export { MeshBasicMaterial } from 'three/src/materials/MeshBasicMaterial.js';
 export { Raycaster } from 'three/src/core/Raycaster.js';
 export { EdgesGeometry } from 'three/src/geometries/EdgesGeometry.js';
+export { Vector2 } from 'three/src/math/Vector2.js';
