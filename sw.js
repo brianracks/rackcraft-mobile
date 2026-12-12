@@ -4,12 +4,12 @@
 // Activating a new version deletes older caches. While a version is current, HTML is
 // network-first (so an open connection gets the new page) and other GETs are
 // stale-while-revalidate (fast repeat loads, refresh in the background).
-const CACHE_VERSION = 'rackcraft-6';
+const CACHE_VERSION = 'rackcraft-7';
 
 const PRECACHE_URLS = [
     './index.html',
-    './rackcraft.css?v=6',
-    './vendor/three.r128.min.js?v=6'
+    './rackcraft.css?v=7',
+    './vendor/three.r128.min.js?v=7'
 ];
 
 self.addEventListener('install', (event) => {
