@@ -6,7 +6,7 @@
     <title>RackCraft Mobile 3D - Pallet Rack Field Configurator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" href="vendor/three.r128.min.js?v=12" as="script">
+    <link rel="preload" href="vendor/three.r128.min.js?v=13" as="script">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
     <style>
         body {
@@ -62,7 +62,7 @@
         }
     </style>
     <!-- Precompiled utilities. ?v= matches CACHE_VERSION in sw.js. -->
-    <link rel="stylesheet" href="rackcraft.css?v=12">
+    <link rel="stylesheet" href="rackcraft.css?v=13">
 </head>
 <body class="h-full flex flex-col overflow-hidden bg-slate-950 text-slate-100">
 
@@ -173,6 +173,8 @@
             <button id="btnSelUp" onclick="moveSelectedLevel(2)" title="Move selected level up 2 inches" style="min-width:38px;height:34px;padding:0 6px;border-radius:9px;background:rgba(8,145,178,.25);border:1px solid rgba(6,182,212,.6);color:#a5f3fc;font-size:12px;font-weight:700;">&#8593;2&quot;</button>
             <button id="btnSelAdd" onclick="addBeamLevelMobile()" title="Add a level in the selected bay" style="min-width:38px;height:34px;padding:0 6px;border-radius:9px;background:rgba(5,150,105,.35);border:1px solid rgba(16,185,129,.65);color:#a7f3d0;font-size:12px;font-weight:700;">+Lvl</button>
             <button id="btnSelRemove" onclick="removeSelectedLevel()" title="Remove the selected level" style="min-width:38px;height:34px;padding:0 6px;border-radius:9px;background:rgba(159,18,57,.35);border:1px solid rgba(244,63,94,.6);color:#fecdd3;font-size:12px;font-weight:700;">&#8722;Lvl</button>
+            <button id="btnUndo" onclick="undoChange()" title="Undo (Ctrl+Z)" style="min-width:32px;height:34px;padding:0 4px;border-radius:9px;background:rgba(51,65,85,.6);border:1px solid rgba(100,116,139,.7);color:#e2e8f0;font-size:14px;font-weight:700;">&#8617;</button>
+            <button id="btnRedo" onclick="redoChange()" title="Redo (Ctrl+Shift+Z)" style="min-width:32px;height:34px;padding:0 4px;border-radius:9px;background:rgba(51,65,85,.6);border:1px solid rgba(100,116,139,.7);color:#e2e8f0;font-size:14px;font-weight:700;">&#8618;</button>
         </div>
 
     </main>
@@ -229,7 +231,7 @@
                     <!-- Beam Length Select -->
                     <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-1">
                         <div class="flex justify-between items-center text-[11px]">
-                            <label class="text-slate-300 font-semibold">Beam Length</label>
+                            <label id="lblBeamLengthTitle" class="text-slate-300 font-semibold">Beam Length</label>
                             <span id="lblBeamLength" class="font-mono text-emerald-400 font-bold">96" (8')</span>
                         </div>
                         <select id="selBeamLength" onchange="updateSpecFromSelect('beamLength', parseFloat(this.value))" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-mono text-xs font-semibold focus:border-emerald-500 focus:outline-none">
@@ -239,6 +241,7 @@
                             <option value="120">120" (10 ft)</option>
                             <option value="144">144" (12 ft)</option>
                         </select>
+                        <button onclick="applyBeamLengthToAllBays()" class="w-full bg-slate-800 hover:bg-slate-700 text-cyan-300 font-bold text-[10px] px-2 py-1 rounded-lg border border-slate-700">Apply length to all bays</button>
                     </div>
 
                     <!-- Beam Face Height -->
@@ -297,6 +300,10 @@
 
                 <!-- Bay selector: levels below belong to the selected bay -->
                 <div id="baySelectorChips" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+                <div style="display:flex;gap:6px;">
+                    <button id="btnCopyBayAll" onclick="copySelectedBayToAll()" style="flex:1;padding:7px 6px;border-radius:10px;background:rgba(8,145,178,.25);border:1px solid rgba(6,182,212,.6);color:#a5f3fc;font-size:11px;font-weight:700;">Copy bay &#8594; all bays</button>
+                    <button id="btnCopyBayNext" onclick="copySelectedBayToNext()" style="flex:1;padding:7px 6px;border-radius:10px;background:rgba(8,145,178,.25);border:1px solid rgba(6,182,212,.6);color:#a5f3fc;font-size:11px;font-weight:700;">Copy bay &#8594; next bay</button>
+                </div>
 
                 <!-- Beam Elevation Cards -->
                 <div id="mobileBeamLevelsList" class="space-y-2">
@@ -439,7 +446,7 @@
         <span id="toastMessage">Action completed successfully!</span>
     </div>
 
-    <script src="vendor/three.r128.min.js?v=12"></script>
+    <script src="vendor/three.r128.min.js?v=13"></script>
     <script>
         // DOM Helpers
         function getEl(id) { return document.getElementById(id); }
@@ -502,6 +509,7 @@
             // Per-bay beam levels: bayLevels[b] is bay b's own level list.
             // beamLevels above is kept as a mirror of the selected bay for
             // backward compatibility with older saved logs / exports.
+            bayLengths: [96, 96], // per-bay beam length; beamLength mirrors selected bay
             bayLevels: [
                 [
                     { height: 48, faceHeight: '4"' },
@@ -568,6 +576,156 @@
         let hitMeshes = [];
         const raycaster = new THREE.Raycaster();
 
+        // ---- Per-bay beam lengths ----
+        const BEAM_LENGTH_OPTIONS = [48, 96, 108, 120, 144];
+        function sanitizeBayLength(v, fallback) {
+            const n = Number(v);
+            if (BEAM_LENGTH_OPTIONS.includes(n)) return n;
+            if (isFinite(n) && n > 0) return Math.max(48, Math.min(192, Math.round(n / 12) * 12));
+            return BEAM_LENGTH_OPTIONS.includes(Number(fallback)) ? Number(fallback) : 96;
+        }
+        // Guarantee rack.bayLengths has one length per bay; migrates legacy
+        // racks that only carry global beamLength. beamLength mirrors the
+        // selected bay on the active rack.
+        function ensureBayLengths(rack) {
+            rack = rack || activeRack;
+            const bays = Math.max(1, Math.min(10, Math.round(Number(rack.baysPerRow) || 1)));
+            rack.baysPerRow = bays;
+            const legacy = sanitizeBayLength(rack.beamLength, 96);
+            if (!Array.isArray(rack.bayLengths)) rack.bayLengths = [];
+            rack.bayLengths = rack.bayLengths.map(v => sanitizeBayLength(v, legacy));
+            while (rack.bayLengths.length < bays) {
+                rack.bayLengths.push(rack.bayLengths.length
+                    ? rack.bayLengths[rack.bayLengths.length - 1] : legacy);
+            }
+            rack.bayLengths.length = bays;
+            if (rack === activeRack) syncBeamLengthMirror();
+            return rack.bayLengths;
+        }
+        function syncBeamLengthMirror() {
+            const lens = activeRack.bayLengths || [];
+            activeRack.beamLength = lens[selectedBayIndex] || lens[0] || activeRack.beamLength || 96;
+        }
+        function bayLengthAt(rack, b) {
+            const lens = ensureBayLengths(rack);
+            return lens[b] || lens[0] || 96;
+        }
+        function selectedBayLength() {
+            ensureBayLengths();
+            return activeRack.bayLengths[selectedBayIndex] || 96;
+        }
+        // Cumulative bay geometry: widths, left-edge starts (centered), total.
+        function bayLayout(rack) {
+            const widths = ensureBayLengths(rack).slice();
+            const total = widths.reduce((a, b) => a + b, 0);
+            const starts = [];
+            let x = -total / 2;
+            widths.forEach(w => { starts.push(x); x += w; });
+            return { widths: widths, starts: starts, total: total };
+        }
+        function posPerBayForWidth(w) { return w >= 144 ? 3 : 2; }
+
+        // ---- Undo/redo history ----
+        // Snapshots of {rack, bay, level}. scheduleRackRebuild() records the
+        // previous snapshot when the design actually changes; changes within
+        // an 800ms sliding window coalesce into one undo step (drag, slider,
+        // rapid steppers). Selection-only changes never push.
+        const HISTORY_CAP = 50;
+        const HISTORY_COALESCE_MS = 800;
+        let undoStack = [];
+        let redoStack = [];
+        let lastSnapshot = null;   // snapshot of last committed design
+        let lastStateKey = '';
+        let lastHistoryChangeAt = 0;
+        function historyPush(stack, snap) {
+            stack.push(snap);
+            while (stack.length > HISTORY_CAP) stack.shift();
+        }
+        function shouldPushHistory(lastChangeAt, now) {
+            return now - lastChangeAt > HISTORY_COALESCE_MS;
+        }
+        function designSnapshot() {
+            ensureBayLevels();
+            return {
+                rack: JSON.parse(JSON.stringify(activeRack)),
+                bay: selectedBayIndex,
+                level: selectedLevelIndex
+            };
+        }
+        function designStateKey() {
+            const copy = Object.assign({}, activeRack);
+            delete copy.projectName; // typing a name is not an undo step
+            delete copy.beamLevels;  // mirrors of selected bay: selection
+            delete copy.beamLength;  // changes alone are not undo steps
+            return JSON.stringify(copy);
+        }
+        function resetHistoryBaseline() {
+            undoStack = [];
+            redoStack = [];
+            lastSnapshot = designSnapshot();
+            lastStateKey = designStateKey();
+            lastHistoryChangeAt = 0;
+            updateUndoButtons();
+        }
+        function recordHistoryIfChanged() {
+            if (!lastSnapshot) return;
+            const key = designStateKey();
+            if (key === lastStateKey) {
+                // Selection-only change: keep snapshot selection current.
+                lastSnapshot.bay = selectedBayIndex;
+                lastSnapshot.level = selectedLevelIndex;
+                return;
+            }
+            const now = Date.now();
+            if (shouldPushHistory(lastHistoryChangeAt, now)) {
+                historyPush(undoStack, lastSnapshot);
+                redoStack = [];
+            }
+            lastHistoryChangeAt = now;
+            lastSnapshot = designSnapshot();
+            lastStateKey = key;
+            updateUndoButtons();
+        }
+        function applySnapshot(snap) {
+            const projectName = activeRack.projectName;
+            activeRack = JSON.parse(JSON.stringify(snap.rack));
+            activeRack.projectName = projectName;
+            selectedBayIndex = snap.bay || 0;
+            selectedLevelIndex = (typeof snap.level === 'number') ? snap.level : -1;
+            ensureBayLevels();
+            clampSelection();
+            loadRackInputsToUI();
+            renderBeamLevelsList();
+            updateCapacityHUD();
+            updateSelectionBar();
+            // Baseline after UI load (which normalizes face heights) so the
+            // rebuild below does not record a phantom undo step.
+            lastSnapshot = designSnapshot();
+            lastStateKey = designStateKey();
+            lastHistoryChangeAt = 0;
+            updateUndoButtons();
+            scheduleRackRebuild();
+        }
+        function undoChange() {
+            if (undoStack.length === 0) return;
+            historyPush(redoStack, designSnapshot());
+            applySnapshot(undoStack.pop());
+        }
+        function redoChange() {
+            if (redoStack.length === 0) return;
+            historyPush(undoStack, designSnapshot());
+            applySnapshot(redoStack.pop());
+        }
+        function updateUndoButtons() {
+            [['btnUndo', undoStack.length > 0], ['btnRedo', redoStack.length > 0]]
+                .forEach(([id, enabled]) => {
+                    const btn = getEl(id);
+                    if (!btn) return;
+                    btn.disabled = !enabled;
+                    btn.style.opacity = enabled ? '1' : '0.35';
+                });
+        }
+
         // ---- Per-bay level helpers ----
         function cloneLevels(levels) {
             return (Array.isArray(levels) ? levels : []).map(l => ({
@@ -608,9 +766,11 @@
                 rack.bayLevels.push(cloneLevels(src));
             }
             rack.bayLevels.length = rack.baysPerRow;
+            ensureBayLengths(rack);
             if (rack === activeRack) {
                 clampSelection();
                 syncBeamLevelsMirror();
+                syncBeamLengthMirror();
             }
             return rack.bayLevels;
         }
@@ -648,6 +808,8 @@
         function refreshSelectionUI() {
             clampSelection();
             syncBeamLevelsMirror();
+            syncBeamLengthMirror();
+            updateBeamLengthUI();
             updateSelectionBar();
             renderBeamLevelsList();
             updateCapacityHUD();
@@ -677,6 +839,7 @@
                 ? `Bay ${selectedBayIndex + 1} \u00B7 L${selectedLevelIndex + 1} \u00B7 TOB ${lvl.height}" \u00B7 drag beam`
                 : `Bay ${selectedBayIndex + 1} \u00B7 ${levels.length} lvl${levels.length === 1 ? '' : 's'} \u00B7 tap a beam`;
             const hasLevel = !!lvl;
+            updateUndoButtons();
             [['btnSelDown', hasLevel], ['btnSelUp', hasLevel], ['btnSelRemove', hasLevel],
              ['btnSelAdd', levels.length < 8]].forEach(([id, enabled]) => {
                 const btn = getEl(id);
@@ -684,6 +847,52 @@
                 btn.disabled = !enabled;
                 btn.style.opacity = enabled ? '1' : '0.35';
             });
+        }
+
+        function updateBeamLengthUI() {
+            ensureBayLengths();
+            const len = selectedBayLength();
+            setElText('lblBeamLengthTitle', `Beam Length \u2014 Bay ${selectedBayIndex + 1}`);
+            setElValue('selBeamLength', len);
+            setElText('lblBeamLength', `${len}" (${Math.round(len / 12)}')`);
+            const lens = activeRack.bayLengths;
+            const min = Math.min.apply(null, lens), max = Math.max.apply(null, lens);
+            setElText('hudBeamLen', min === max
+                ? `${min}" (${Math.round(min / 12)}')` : `${min}\u2013${max}" mixed`);
+        }
+
+        function applyBeamLengthToAllBays() {
+            ensureBayLengths();
+            const len = selectedBayLength();
+            activeRack.bayLengths = activeRack.bayLengths.map(() => len);
+            syncBeamLengthMirror();
+            updateBeamLengthUI();
+            updateCapacityHUD();
+            scheduleRackRebuild();
+            showToast(`All bays set to ${len}" beams`);
+        }
+
+        // Copy selected bay's levels + length to target bay indexes (deep clone).
+        function copySelectedBayTo(targets) {
+            ensureBayLevels();
+            const srcLevels = cloneLevels(activeRack.bayLevels[selectedBayIndex] || []);
+            const srcLen = selectedBayLength();
+            targets.forEach(b => {
+                if (b === selectedBayIndex || b < 0 || b >= activeRack.baysPerRow) return;
+                activeRack.bayLevels[b] = cloneLevels(srcLevels);
+                activeRack.bayLengths[b] = srcLen;
+            });
+            refreshSelectionUI();
+        }
+        function copySelectedBayToAll() {
+            if (activeRack.baysPerRow < 2) return;
+            copySelectedBayTo(activeRack.bayLengths.map((_, b) => b));
+            showToast(`Bay ${selectedBayIndex + 1} copied to all bays`);
+        }
+        function copySelectedBayToNext() {
+            if (selectedBayIndex >= activeRack.baysPerRow - 1) return;
+            copySelectedBayTo([selectedBayIndex + 1]);
+            showToast(`Bay ${selectedBayIndex + 1} copied to Bay ${selectedBayIndex + 2}`);
         }
 
         function moveSelectedLevel(delta) {
@@ -743,9 +952,8 @@
             setElValue('txtProjectName', activeRack.projectName || '');
             setElValue('rngUprightHeight', activeRack.uprightHeight);
             setElText('lblUprightHeight', `${activeRack.uprightHeight}" (${Math.round(activeRack.uprightHeight/12)}')`);
-            setElValue('selBeamLength', activeRack.beamLength);
             setElValue('selBeamFaceHeight', activeRack.beamFaceHeight);
-            setElText('lblBeamLength', `${activeRack.beamLength}" (${Math.round(activeRack.beamLength/12)}')`);
+            updateBeamLengthUI();
             setElText('valBaysCount', `${activeRack.baysPerRow} ${activeRack.baysPerRow === 1 ? 'Bay' : 'Bays'}`);
             setElValue('selUprightDepth', activeRack.uprightDepth);
             setElValue('selIsDoubleRow', activeRack.isDoubleRow ? 'true' : 'false');
@@ -759,7 +967,6 @@
 
             // HUD
             setElText('hudHeight', `${activeRack.uprightHeight}" (${Math.round(activeRack.uprightHeight/12)}')`);
-            setElText('hudBeamLen', `${activeRack.beamLength}" (${Math.round(activeRack.beamLength/12)}')`);
             setElText('hudDepth', `${activeRack.uprightDepth}"`);
             setElText('hudBays', `${activeRack.baysPerRow} ${activeRack.baysPerRow === 1 ? 'Bay' : 'Bays'}`);
             updateSelectionBar();
@@ -800,7 +1007,13 @@
         }
 
         function updateSpecFromSelect(spec, val) {
-            activeRack[spec] = val;
+            if (spec === 'beamLength') {
+                ensureBayLengths();
+                activeRack.bayLengths[selectedBayIndex] = sanitizeBayLength(val, 96);
+                syncBeamLengthMirror();
+            } else {
+                activeRack[spec] = val;
+            }
             loadRackInputsToUI();
             if (spec === 'beamFaceHeight') renderBeamLevelsList();
             updateCapacityHUD();
@@ -808,11 +1021,11 @@
         }
 
         function updateCapacityHUD() {
-            const posPerBay = activeRack.beamLength >= 144 ? 3 : 2;
-            const totalLevels = bayLevelCounts().reduce((a, b) => a + b, 0);
+            ensureBayLevels();
             const doubleMult = activeRack.isDoubleRow ? 2 : 1;
-            const totalPos = posPerBay * totalLevels * doubleMult;
-            const lengthRatings = beamCapacities[activeRack.beamLength];
+            const totalPos = activeRack.bayLevels.reduce((sum, levels, b) =>
+                sum + posPerBayForWidth(activeRack.bayLengths[b]) * levels.length, 0) * doubleMult;
+            const lengthRatings = beamCapacities[selectedBayLength()];
             const selectedRatings = lengthRatings && lengthRatings[activeRack.beamFaceHeight];
 
             setElText('hudPalletCount', totalPos);
@@ -832,7 +1045,7 @@
                 activeRack.bayLevels.forEach((bayLevels, b) => {
                     const chip = document.createElement('button');
                     const active = b === selectedBayIndex;
-                    chip.textContent = `Bay ${b + 1} (${bayLevels.length})`;
+                    chip.textContent = `Bay ${b + 1} \u00B7 ${activeRack.bayLengths[b]}" (${bayLevels.length})`;
                     chip.setAttribute('style',
                         'padding:6px 10px;border-radius:999px;font-size:11px;font-weight:700;' +
                         'font-family:\'JetBrains Mono\',monospace;border:1px solid ' +
@@ -841,6 +1054,17 @@
                     chip.onclick = () => selectBay(b, -1);
                     chips.appendChild(chip);
                 });
+            }
+
+            const copyAll = getEl('btnCopyBayAll');
+            if (copyAll) {
+                copyAll.disabled = activeRack.baysPerRow < 2;
+                copyAll.style.opacity = copyAll.disabled ? '0.35' : '1';
+            }
+            const copyNext = getEl('btnCopyBayNext');
+            if (copyNext) {
+                copyNext.disabled = selectedBayIndex >= activeRack.baysPerRow - 1;
+                copyNext.style.opacity = copyNext.disabled ? '0.35' : '1';
             }
 
             container.innerHTML = '';
@@ -1045,7 +1269,7 @@
         function reset3DCamera() {
             cameraAngleX = 0.35;
             cameraAngleY = 0.55;
-            const totalW = activeRack.baysPerRow * activeRack.beamLength;
+            const totalW = bayLayout(activeRack).total;
             targetPos.set(0, activeRack.uprightHeight / 2, 0);
             cameraDistance = Math.max(260, Math.max(totalW, activeRack.uprightHeight) * 1.8);
             updateCameraPos();
@@ -1099,8 +1323,8 @@
             const lvl = levels[selectedLevelIndex];
             if (!container || !camera || !lvl) return 0;
             const rect = container.getBoundingClientRect();
-            const bayWidth = activeRack.beamLength;
-            const x = (selectedBayIndex * bayWidth) - (activeRack.baysPerRow * bayWidth / 2) + bayWidth / 2;
+            const layout = bayLayout(activeRack);
+            const x = layout.starts[selectedBayIndex] + layout.widths[selectedBayIndex] / 2;
             const a = new THREE.Vector3(x, lvl.height, 0).project(camera);
             const b = new THREE.Vector3(x, lvl.height + 24, 0).project(camera);
             const dyPx = Math.abs((b.y - a.y) / 2 * rect.height);
@@ -1294,6 +1518,7 @@
 
         // Coalesce slider and stepper events that land in the same frame.
         function scheduleRackRebuild() {
+            recordHistoryIfChanged();
             scheduleAutosave();
             if (rackRebuildQueued) return;
             rackRebuildQueued = true;
@@ -1357,7 +1582,7 @@
             return [
                 activeRack.uprightHeight,
                 activeRack.uprightDepth,
-                activeRack.beamLength,
+                ensureBayLengths().join('/'),
                 activeRack.baysPerRow,
                 activeRack.isDoubleRow ? 1 : 0,
                 activeRack.rowSpacerLength,
@@ -1423,13 +1648,13 @@
             const slotMat = rackMaterials.slot;
 
             const baysCount = activeRack.baysPerRow;
-            const bayWidth = activeRack.beamLength;
+            const layout = bayLayout(activeRack);
             const uprightH = activeRack.uprightHeight;
             const depth = activeRack.uprightDepth;
             const colWidth = 3;
             const deckType = (activeRack.deckingType || '').toLowerCase();
 
-            const totalRowWidth = baysCount * bayWidth;
+            const totalRowWidth = layout.total;
             const numSubRows = activeRack.isDoubleRow ? 2 : 1;
             const flueGap = activeRack.isDoubleRow ? activeRack.rowSpacerLength : 0;
 
@@ -1441,7 +1666,7 @@
                 const zOffset = r === 0 ? 0 : (depth + flueGap);
 
                 for (let b = 0; b <= baysCount; b++) {
-                    const xPos = (b * bayWidth) - (totalRowWidth / 2);
+                    const xPos = b < baysCount ? layout.starts[b] : totalRowWidth / 2;
 
                     addInstance(colGeo, uprightMat, xPos, uprightH / 2, zOffset + depth / 2);
                     addInstance(colGeo, uprightMat, xPos, uprightH / 2, zOffset - depth / 2);
@@ -1477,7 +1702,8 @@
                 }
 
                 for (let b = 0; b < baysCount; b++) {
-                    const xStart = (b * bayWidth) - (totalRowWidth / 2);
+                    const bayWidth = layout.widths[b];
+                    const xStart = layout.starts[b];
                     const bayLevels = activeRack.bayLevels[b] || [];
 
                     // Invisible pick targets: whole bay, plus a fat target
@@ -1728,35 +1954,45 @@
             items.push({ item: 'Upright frames',
                 spec: `${rack.uprightHeight}"H × ${rack.uprightDepth}"D`, qty: frames, unit: 'ea' });
 
+            const bayLengths = ensureBayLengths(rack);
             const beamGroups = new Map();
-            bayLevels.forEach(levels => levels.forEach(l => {
+            bayLevels.forEach((levels, b) => levels.forEach(l => {
                 const face = parseFloat(l.faceHeight) || rack.beamFaceHeight || 4;
-                beamGroups.set(face, (beamGroups.get(face) || 0) + 2 * subRows);
+                const key = bayLengths[b] + '|' + face;
+                beamGroups.set(key, (beamGroups.get(key) || 0) + 2 * subRows);
             }));
-            [...beamGroups.keys()].sort((a, b) => a - b).forEach(face => {
-                items.push({ item: 'Beams',
-                    spec: `${rack.beamLength}" × ${face}" face`,
-                    qty: beamGroups.get(face), unit: 'ea' });
-            });
+            [...beamGroups.keys()]
+                .sort((a, b) => parseFloat(a) - parseFloat(b) || parseFloat(a.split('|')[1]) - parseFloat(b.split('|')[1]))
+                .forEach(key => {
+                    const parts = key.split('|');
+                    items.push({ item: 'Beams',
+                        spec: `${parts[0]}" × ${parts[1]}" face`,
+                        qty: beamGroups.get(key), unit: 'ea' });
+                });
 
             const deck = (rack.deckingType || '').toLowerCase();
             if (levelBays > 0 && deck && !deck.includes('none') && !deck.includes('open')) {
+                let deckItem, perLevelForWidth;
                 if (deck.includes('prodeck') || deck.includes('punched')) {
-                    const panels = Math.max(3, Math.round(rack.beamLength / 24));
-                    items.push({ item: 'ProDeck panels',
-                        spec: `${panels}/level-bay, ${rack.uprightDepth}"D`,
-                        qty: panels * levelBays, unit: 'ea' });
+                    deckItem = 'ProDeck panels';
+                    perLevelForWidth = w => Math.max(3, Math.round(w / 24));
                 } else if (deck.includes('support') || deck.includes('bar')) {
-                    const bars = rack.beamLength >= 144 ? 4 : (rack.beamLength >= 96 ? 3 : 2);
-                    items.push({ item: 'Pallet support bars',
-                        spec: `${bars}/level-bay, ${rack.uprightDepth}"D`,
-                        qty: bars * levelBays, unit: 'ea' });
+                    deckItem = 'Pallet support bars';
+                    perLevelForWidth = w => w >= 144 ? 4 : (w >= 96 ? 3 : 2);
                 } else { // wire decking
-                    const decks = rack.beamLength >= 144 ? 3 : 2;
-                    items.push({ item: 'Wire decks',
-                        spec: `${decks}/level-bay, ${rack.uprightDepth}"D`,
-                        qty: decks * levelBays, unit: 'ea' });
+                    deckItem = 'Wire decks';
+                    perLevelForWidth = w => w >= 144 ? 3 : 2;
                 }
+                const deckGroups = new Map();
+                bayLevels.forEach((levels, b) => {
+                    const per = perLevelForWidth(bayLengths[b]);
+                    deckGroups.set(per, (deckGroups.get(per) || 0) + per * levels.length * subRows);
+                });
+                [...deckGroups.keys()].sort((a, b) => a - b).forEach(per => {
+                    if (deckGroups.get(per) > 0) items.push({ item: deckItem,
+                        spec: `${per}/level-bay, ${rack.uprightDepth}"D`,
+                        qty: deckGroups.get(per), unit: 'ea' });
+                });
             }
 
             if (rack.isDoubleRow) {
@@ -1771,9 +2007,11 @@
             items.push({ item: 'Anchor bolts',
                 spec: '2/post, 4/frame', qty: frames * 4, unit: 'ea' });
 
-            const posPerBay = rack.beamLength >= 144 ? 3 : 2;
+            const positions = bayLevels.reduce((sum, levels, b) =>
+                sum + posPerBayForWidth(bayLengths[b]) * levels.length, 0) * subRows;
+            const posSpec = [...new Set(bayLengths.map(posPerBayForWidth))].sort().join('/');
             items.push({ item: 'Pallet positions (summary)',
-                spec: `${posPerBay}/level-bay`, qty: posPerBay * levelBays, unit: 'pos' });
+                spec: `${posSpec}/level-bay`, qty: positions, unit: 'pos' });
             return items;
         }
 
@@ -1786,7 +2024,7 @@
                 new Date().toLocaleDateString(),
                 `${activeRack.baysPerRow} bay(s)${activeRack.isDoubleRow ? ' double row' : ''}, ` +
                 `${activeRack.uprightHeight}"H × ${activeRack.uprightDepth}"D frames, ` +
-                `${activeRack.beamLength}" beams, levels/bay ${counts.join('/')}`,
+                `beam lengths/bay ${ensureBayLengths().map(l => l + '"').join('/')}, levels/bay ${counts.join('/')}`,
                 ''
             ];
             computeBOM(activeRack).forEach(it => {
@@ -1911,7 +2149,7 @@
                         <span class="text-[9px] font-mono text-slate-400">${log.timestamp}</span>
                     </div>
                     <p class="text-[11px] text-slate-300 font-mono">
-                        ${log.rackSpecs.uprightHeight}" H &times; ${log.rackSpecs.uprightDepth}" D &bull; ${log.rackSpecs.beamLength}" Beam &bull; ${baysCount} ${baysCount === 1 ? 'Bay' : 'Bays'} &bull; Levels/bay ${counts.join('/')}
+                        ${log.rackSpecs.uprightHeight}" H &times; ${log.rackSpecs.uprightDepth}" D &bull; Beams ${ensureBayLengths(log.rackSpecs).map(l => l + '"').join('/')} &bull; ${baysCount} ${baysCount === 1 ? 'Bay' : 'Bays'} &bull; Levels/bay ${counts.join('/')}
                     </p>
                     <p class="text-[10px] text-slate-400 italic">${log.notes}</p>
                     <div class="pt-1 flex items-center justify-end space-x-2">
@@ -1963,12 +2201,12 @@
                 return;
             }
 
-            let csv = "ID,Timestamp,Project,Aisle,Tag,Height_Inches,Depth_Inches,BeamLength_Inches,Bays_Per_Row,Levels,Levels_Per_Bay,Notes\n";
+            let csv = "ID,Timestamp,Project,Aisle,Tag,Height_Inches,Depth_Inches,BeamLength_Inches,Bay_Lengths,Bays_Per_Row,Levels,Levels_Per_Bay,Notes\n";
             savedFieldLogs.forEach(l => {
                 const baysCount = l.rackSpecs.baysPerRow || 1;
                 const counts = bayLevelCounts(l.rackSpecs);
                 const totalLevels = counts.reduce((a, b) => a + b, 0);
-                csv += `"${l.id}","${l.timestamp}","${l.project || ''}","${l.aisle}","${l.tag}",${l.rackSpecs.uprightHeight},${l.rackSpecs.uprightDepth},${l.rackSpecs.beamLength},${baysCount},${totalLevels},"${counts.join('/')}","${l.notes}"\n`;
+                csv += `"${l.id}","${l.timestamp}","${l.project || ''}","${l.aisle}","${l.tag}",${l.rackSpecs.uprightHeight},${l.rackSpecs.uprightDepth},${l.rackSpecs.beamLength},"${ensureBayLengths(l.rackSpecs).join('/')}",${baysCount},${totalLevels},"${counts.join('/')}","${l.notes}"\n`;
             });
 
             const blob = new Blob([csv], { type: 'text/csv' });
@@ -1998,6 +2236,16 @@
             const projInput = getEl('txtProjectName');
             if (projInput) projInput.addEventListener('input', scheduleAutosave);
             renderBOM();
+            resetHistoryBaseline();
+            document.addEventListener('keydown', (e) => {
+                if (!(e.ctrlKey || e.metaKey)) return;
+                const tag = (e.target && e.target.tagName) || '';
+                if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+                const key = (e.key || '').toLowerCase();
+                if (key === 'z' && e.shiftKey) { e.preventDefault(); redoChange(); }
+                else if (key === 'z') { e.preventDefault(); undoChange(); }
+                else if (key === 'y') { e.preventDefault(); redoChange(); }
+            });
             requestAnimationFrame(onWindowResize);
             if (document.fonts && document.fonts.ready) {
                 document.fonts.ready.then(onWindowResize);
