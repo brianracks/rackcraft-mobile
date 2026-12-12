@@ -6,7 +6,7 @@
     <title>RackCraft Mobile 3D - Pallet Rack Field Configurator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" href="vendor/three.r128.min.js?v=9" as="script">
+    <link rel="preload" href="vendor/three.r128.min.js?v=10" as="script">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
     <style>
         body {
@@ -62,7 +62,7 @@
         }
     </style>
     <!-- Precompiled utilities. ?v= matches CACHE_VERSION in sw.js. -->
-    <link rel="stylesheet" href="rackcraft.css?v=9">
+    <link rel="stylesheet" href="rackcraft.css?v=10">
 </head>
 <body class="h-full flex flex-col overflow-hidden bg-slate-950 text-slate-100">
 
@@ -428,7 +428,7 @@
         <span id="toastMessage">Action completed successfully!</span>
     </div>
 
-    <script src="vendor/three.r128.min.js?v=9"></script>
+    <script src="vendor/three.r128.min.js?v=10"></script>
     <script>
         // DOM Helpers
         function getEl(id) { return document.getElementById(id); }
@@ -1052,7 +1052,14 @@
             raycaster.setFromCamera(ndc, camera);
             const hits = raycaster.intersectObjects(hitMeshes, false);
             if (hits.length > 0) {
-                const data = hits[0].object.userData || {};
+                // Beam targets sit inside the bay target, so the bay box can
+                // win the distance tie. Prefer a level hit anywhere within
+                // the bay volume the ray entered.
+                const depth = activeRack.uprightDepth || 42;
+                const levelHit = hits.find(h =>
+                    (h.object.userData || {}).levelIndex >= 0 &&
+                    h.distance <= hits[0].distance + depth + 12);
+                const data = (levelHit || hits[0]).object.userData || {};
                 selectBay(data.bayIndex || 0,
                     typeof data.levelIndex === 'number' ? data.levelIndex : -1);
             } else if (selectedLevelIndex !== -1) {
@@ -1388,7 +1395,7 @@
                     bayLevels.forEach((lvl, lvlIndex) => {
                         const faceH = parseFloat(lvl.faceHeight) || 4;
                         const lvlHit = new THREE.Mesh(
-                            boxGeometry(bayWidth, Math.max(faceH + 6, 12), depth), rackMaterials.hit);
+                            boxGeometry(bayWidth, Math.max(faceH + 14, 18), depth + 8), rackMaterials.hit);
                         lvlHit.position.set(xStart + bayWidth / 2, lvl.height, zOffset);
                         lvlHit.userData = { bayIndex: b, levelIndex: lvlIndex };
                         lvlHit.renderOrder = 999;
