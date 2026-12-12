@@ -6,7 +6,7 @@
     <title>RackCraft Mobile 3D - Pallet Rack Field Configurator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" href="vendor/three.r128.min.js?v=10" as="script">
+    <link rel="preload" href="vendor/three.r128.min.js?v=11" as="script">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
     <style>
         body {
@@ -62,7 +62,7 @@
         }
     </style>
     <!-- Precompiled utilities. ?v= matches CACHE_VERSION in sw.js. -->
-    <link rel="stylesheet" href="rackcraft.css?v=10">
+    <link rel="stylesheet" href="rackcraft.css?v=11">
 </head>
 <body class="h-full flex flex-col overflow-hidden bg-slate-950 text-slate-100">
 
@@ -428,7 +428,7 @@
         <span id="toastMessage">Action completed successfully!</span>
     </div>
 
-    <script src="vendor/three.r128.min.js?v=10"></script>
+    <script src="vendor/three.r128.min.js?v=11"></script>
     <script>
         // DOM Helpers
         function getEl(id) { return document.getElementById(id); }
@@ -663,7 +663,7 @@
             const levels = (activeRack.bayLevels && activeRack.bayLevels[selectedBayIndex]) || [];
             const lvl = levels[selectedLevelIndex];
             label.textContent = lvl
-                ? `Bay ${selectedBayIndex + 1} \u00B7 L${selectedLevelIndex + 1} \u00B7 TOB ${lvl.height}"`
+                ? `Bay ${selectedBayIndex + 1} \u00B7 L${selectedLevelIndex + 1} \u00B7 TOB ${lvl.height}" \u00B7 drag beam`
                 : `Bay ${selectedBayIndex + 1} \u00B7 ${levels.length} lvl${levels.length === 1 ? '' : 's'} \u00B7 tap a beam`;
             const hasLevel = !!lvl;
             [['btnSelDown', hasLevel], ['btnSelUp', hasLevel], ['btnSelRemove', hasLevel],
@@ -1040,33 +1040,97 @@
             requestRender();
         }
 
-        function pickAtClientPoint(clientX, clientY) {
+        // Returns {bayIndex, levelIndex} for the tap point, or null.
+        function pickDataAtClientPoint(clientX, clientY) {
             const container = getEl('mobile3DContainer');
-            if (!container || !camera || hitMeshes.length === 0) return;
+            if (!container || !camera || hitMeshes.length === 0) return null;
             const rect = container.getBoundingClientRect();
-            if (!rect.width || !rect.height) return;
+            if (!rect.width || !rect.height) return null;
             const ndc = new THREE.Vector2(
                 ((clientX - rect.left) / rect.width) * 2 - 1,
                 -((clientY - rect.top) / rect.height) * 2 + 1
             );
             raycaster.setFromCamera(ndc, camera);
             const hits = raycaster.intersectObjects(hitMeshes, false);
-            if (hits.length > 0) {
-                // Beam targets sit inside the bay target, so the bay box can
-                // win the distance tie. Prefer a level hit anywhere within
-                // the bay volume the ray entered.
-                const depth = activeRack.uprightDepth || 42;
-                const levelHit = hits.find(h =>
-                    (h.object.userData || {}).levelIndex >= 0 &&
-                    h.distance <= hits[0].distance + depth + 12);
-                const data = (levelHit || hits[0]).object.userData || {};
-                selectBay(data.bayIndex || 0,
-                    typeof data.levelIndex === 'number' ? data.levelIndex : -1);
+            if (hits.length === 0) return null;
+            // Beam targets sit inside the bay target, so the bay box can
+            // win the distance tie. Prefer a level hit anywhere within
+            // the bay volume the ray entered.
+            const depth = activeRack.uprightDepth || 42;
+            const levelHit = hits.find(h =>
+                (h.object.userData || {}).levelIndex >= 0 &&
+                h.distance <= hits[0].distance + depth + 12);
+            const data = (levelHit || hits[0]).object.userData || {};
+            return {
+                bayIndex: data.bayIndex || 0,
+                levelIndex: typeof data.levelIndex === 'number' ? data.levelIndex : -1
+            };
+        }
+
+        function pickAtClientPoint(clientX, clientY) {
+            const data = pickDataAtClientPoint(clientX, clientY);
+            if (data) {
+                selectBay(data.bayIndex, data.levelIndex);
             } else if (selectedLevelIndex !== -1) {
                 // Tap on empty space clears the level, keeps the bay.
                 selectedLevelIndex = -1;
                 refreshSelectionUI();
             }
+        }
+
+        // ---- Drag the selected beam vertically ----
+        // Screen pixels per vertical inch at the selected beam's depth,
+        // measured by projecting the beam center and a point 24" above it.
+        function pixelsPerInchAtSelectedBeam() {
+            const container = getEl('mobile3DContainer');
+            const levels = (activeRack.bayLevels && activeRack.bayLevels[selectedBayIndex]) || [];
+            const lvl = levels[selectedLevelIndex];
+            if (!container || !camera || !lvl) return 0;
+            const rect = container.getBoundingClientRect();
+            const bayWidth = activeRack.beamLength;
+            const x = (selectedBayIndex * bayWidth) - (activeRack.baysPerRow * bayWidth / 2) + bayWidth / 2;
+            const a = new THREE.Vector3(x, lvl.height, 0).project(camera);
+            const b = new THREE.Vector3(x, lvl.height + 24, 0).project(camera);
+            const dyPx = Math.abs((b.y - a.y) / 2 * rect.height);
+            return dyPx > 1 ? dyPx / 24 : 0;
+        }
+
+        // Move selected level to target height: snap 2", clamp between
+        // neighbors (6" min gap), 12" floor, upright top.
+        function dragSelectedLevelTo(targetHeight) {
+            const levels = selectedBayLevels();
+            const idx = selectedLevelIndex;
+            if (idx < 0 || !levels[idx]) return;
+            const lo = idx > 0 ? levels[idx - 1].height + 6 : 12;
+            const hi = idx < levels.length - 1 ? levels[idx + 1].height - 6 : activeRack.uprightHeight;
+            const snapped = Math.round(targetHeight / 2) * 2;
+            const next = Math.max(lo, Math.min(hi, snapped));
+            if (next === levels[idx].height) return;
+            levels[idx].height = next;
+            syncBeamLevelsMirror();
+            updateSelectionBar();
+            renderBeamLevelsList();
+            scheduleRackRebuild();
+        }
+
+        // If the press starts on the already-selected beam, begin a drag.
+        // Returns drag state or null (caller falls back to orbit/tap).
+        function beginBeamDrag(clientX, clientY) {
+            if (selectedLevelIndex < 0) return null;
+            const data = pickDataAtClientPoint(clientX, clientY);
+            if (!data || data.bayIndex !== selectedBayIndex ||
+                data.levelIndex !== selectedLevelIndex) return null;
+            const ppi = pixelsPerInchAtSelectedBeam();
+            if (!ppi) return null;
+            const lvl = selectedBayLevels()[selectedLevelIndex];
+            return { startY: clientY, startHeight: lvl.height, ppi: ppi, moved: false };
+        }
+
+        function updateBeamDrag(drag, clientY) {
+            const dy = clientY - drag.startY;
+            if (Math.abs(dy) > 4) drag.moved = true;
+            if (!drag.moved) return;
+            dragSelectedLevelTo(drag.startHeight - dy / drag.ppi);
         }
 
         function initTouchGestures() {
@@ -1077,6 +1141,7 @@
             // orbit (1 finger drag) or pinch (2 fingers), unchanged.
             let tapStart = null;
             let lastTouchEndAt = 0;
+            let beamDrag = null;
 
             container.addEventListener('touchstart', (e) => {
                 if (e.touches.length === 1) {
@@ -1084,7 +1149,9 @@
                     lastTouchPos = { x: e.touches[0].clientX, y: e.touches[0].clientY };
                     tapStart = { x: e.touches[0].clientX, y: e.touches[0].clientY,
                                  t: Date.now(), moved: false, multi: false };
+                    beamDrag = beginBeamDrag(e.touches[0].clientX, e.touches[0].clientY);
                 } else if (e.touches.length === 2) {
+                    beamDrag = null;
                     if (tapStart) tapStart.multi = true;
                     touchDistanceStart = Math.hypot(
                         e.touches[0].clientX - e.touches[1].clientX,
@@ -1094,7 +1161,12 @@
             }, { passive: true });
 
             container.addEventListener('touchmove', (e) => {
-                if (e.touches.length === 1 && isInteracting) {
+                if (beamDrag && e.touches.length === 1) {
+                    if (e.cancelable) e.preventDefault();
+                    updateBeamDrag(beamDrag, e.touches[0].clientY);
+                    if (tapStart && beamDrag.moved) tapStart.moved = true;
+                    lastTouchPos = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+                } else if (e.touches.length === 1 && isInteracting) {
                     const deltaX = e.touches[0].clientX - lastTouchPos.x;
                     const deltaY = e.touches[0].clientY - lastTouchPos.y;
                     if (tapStart && Math.hypot(e.touches[0].clientX - tapStart.x,
@@ -1120,12 +1192,14 @@
                     updateCameraPos();
                     requestRender();
                 }
-            }, { passive: true });
+            }, { passive: false });
 
             container.addEventListener('touchend', (e) => {
+                const wasBeamDrag = beamDrag && beamDrag.moved;
+                beamDrag = null;
                 isInteracting = false;
                 lastTouchEndAt = Date.now();
-                if (tapStart && !tapStart.moved && !tapStart.multi &&
+                if (!wasBeamDrag && tapStart && !tapStart.moved && !tapStart.multi &&
                     Date.now() - tapStart.t < 500 && e.changedTouches.length > 0) {
                     pickAtClientPoint(e.changedTouches[0].clientX, e.changedTouches[0].clientY);
                 }
@@ -1135,12 +1209,23 @@
             // Desktop mouse: click (not drag) picks the same way. Ignore the
             // synthetic mouse events that follow a touch tap.
             let mouseStart = null;
+            let mouseBeamDrag = null;
             container.addEventListener('mousedown', (e) => {
-                if (e.button === 0) mouseStart = { x: e.clientX, y: e.clientY, t: Date.now() };
+                if (e.button !== 0) return;
+                mouseStart = { x: e.clientX, y: e.clientY, t: Date.now() };
+                if (Date.now() - lastTouchEndAt > 700) {
+                    mouseBeamDrag = beginBeamDrag(e.clientX, e.clientY);
+                }
+            });
+            container.addEventListener('mousemove', (e) => {
+                if (mouseBeamDrag) updateBeamDrag(mouseBeamDrag, e.clientY);
             });
             container.addEventListener('mouseup', (e) => {
                 if (!mouseStart || e.button !== 0) return;
-                const wasTap = Math.hypot(e.clientX - mouseStart.x, e.clientY - mouseStart.y) <= 10 &&
+                const wasBeamDrag = mouseBeamDrag && mouseBeamDrag.moved;
+                mouseBeamDrag = null;
+                const wasTap = !wasBeamDrag &&
+                               Math.hypot(e.clientX - mouseStart.x, e.clientY - mouseStart.y) <= 10 &&
                                Date.now() - mouseStart.t < 500 &&
                                Date.now() - lastTouchEndAt > 700;
                 mouseStart = null;
