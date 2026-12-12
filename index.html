@@ -169,12 +169,12 @@
         <!-- SELECTED BAY / LEVEL CONTROL BAR (tap a bay or beam in the 3D view) -->
         <div id="selectionBar" class="glass-panel" style="position:absolute;left:50%;transform:translateX(-50%);bottom:10px;z-index:20;display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:14px;border:1px solid rgba(6,182,212,.55);box-shadow:0 10px 25px rgba(0,0,0,.45);max-width:96%;pointer-events:auto;">
             <span id="selBarLabel" style="font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;color:#67e8f9;white-space:nowrap;">Bay 1</span>
-            <button id="btnSelDown" onclick="moveSelectedLevel(-2)" title="Move selected level down 2 inches" style="min-width:38px;height:34px;padding:0 6px;border-radius:9px;background:rgba(8,145,178,.25);border:1px solid rgba(6,182,212,.6);color:#a5f3fc;font-size:12px;font-weight:700;">&#8595;2&quot;</button>
-            <button id="btnSelUp" onclick="moveSelectedLevel(2)" title="Move selected level up 2 inches" style="min-width:38px;height:34px;padding:0 6px;border-radius:9px;background:rgba(8,145,178,.25);border:1px solid rgba(6,182,212,.6);color:#a5f3fc;font-size:12px;font-weight:700;">&#8593;2&quot;</button>
-            <button id="btnSelAdd" onclick="addBeamLevelMobile()" title="Add a level in the selected bay" style="min-width:38px;height:34px;padding:0 6px;border-radius:9px;background:rgba(5,150,105,.35);border:1px solid rgba(16,185,129,.65);color:#a7f3d0;font-size:12px;font-weight:700;">+Lvl</button>
-            <button id="btnSelRemove" onclick="removeSelectedLevel()" title="Remove the selected level" style="min-width:38px;height:34px;padding:0 6px;border-radius:9px;background:rgba(159,18,57,.35);border:1px solid rgba(244,63,94,.6);color:#fecdd3;font-size:12px;font-weight:700;">&#8722;Lvl</button>
-            <button id="btnUndo" onclick="undoChange()" title="Undo (Ctrl+Z)" style="min-width:32px;height:34px;padding:0 4px;border-radius:9px;background:rgba(51,65,85,.6);border:1px solid rgba(100,116,139,.7);color:#e2e8f0;font-size:14px;font-weight:700;">&#8617;</button>
-            <button id="btnRedo" onclick="redoChange()" title="Redo (Ctrl+Shift+Z)" style="min-width:32px;height:34px;padding:0 4px;border-radius:9px;background:rgba(51,65,85,.6);border:1px solid rgba(100,116,139,.7);color:#e2e8f0;font-size:14px;font-weight:700;">&#8618;</button>
+            <button id="btnSelDown" onclick="moveSelectedLevel(-2)" title="Move selected level down 2 inches" style="min-width:34px;height:34px;padding:0 4px;border-radius:9px;background:rgba(8,145,178,.25);border:1px solid rgba(6,182,212,.6);color:#a5f3fc;font-size:12px;font-weight:700;">&#8595;2&quot;</button>
+            <button id="btnSelUp" onclick="moveSelectedLevel(2)" title="Move selected level up 2 inches" style="min-width:34px;height:34px;padding:0 4px;border-radius:9px;background:rgba(8,145,178,.25);border:1px solid rgba(6,182,212,.6);color:#a5f3fc;font-size:12px;font-weight:700;">&#8593;2&quot;</button>
+            <button id="btnSelAdd" onclick="addBeamLevelMobile()" title="Add a level in the selected bay" style="min-width:34px;height:34px;padding:0 4px;border-radius:9px;background:rgba(5,150,105,.35);border:1px solid rgba(16,185,129,.65);color:#a7f3d0;font-size:12px;font-weight:700;">+Lvl</button>
+            <button id="btnSelRemove" onclick="removeSelectedLevel()" title="Remove the selected level" style="min-width:34px;height:34px;padding:0 4px;border-radius:9px;background:rgba(159,18,57,.35);border:1px solid rgba(244,63,94,.6);color:#fecdd3;font-size:12px;font-weight:700;">&#8722;Lvl</button>
+            <button id="btnUndo" onclick="undoChange()" title="Undo (Ctrl+Z)" style="min-width:28px;height:34px;padding:0 2px;border-radius:9px;background:rgba(51,65,85,.6);border:1px solid rgba(100,116,139,.7);color:#e2e8f0;font-size:14px;font-weight:700;">&#8617;</button>
+            <button id="btnRedo" onclick="redoChange()" title="Redo (Ctrl+Shift+Z)" style="min-width:28px;height:34px;padding:0 2px;border-radius:9px;background:rgba(51,65,85,.6);border:1px solid rgba(100,116,139,.7);color:#e2e8f0;font-size:14px;font-weight:700;">&#8618;</button>
         </div>
 
     </main>
@@ -836,7 +836,7 @@
             const levels = (activeRack.bayLevels && activeRack.bayLevels[selectedBayIndex]) || [];
             const lvl = levels[selectedLevelIndex];
             label.textContent = lvl
-                ? `Bay ${selectedBayIndex + 1} \u00B7 L${selectedLevelIndex + 1} \u00B7 TOB ${lvl.height}" \u00B7 drag beam`
+                ? `Bay ${selectedBayIndex + 1} \u00B7 L${selectedLevelIndex + 1} \u00B7 TOB ${lvl.height}"`
                 : `Bay ${selectedBayIndex + 1} \u00B7 ${levels.length} lvl${levels.length === 1 ? '' : 's'} \u00B7 tap a beam`;
             const hasLevel = !!lvl;
             updateUndoButtons();
