@@ -6,7 +6,7 @@
     <title>RackCraft Mobile 3D - Pallet Rack Field Configurator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" href="vendor/three.r128.min.js?v=15" as="script">
+    <link rel="preload" href="vendor/three.r128.min.js?v=16" as="script">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
     <style>
         body {
@@ -62,7 +62,7 @@
         }
     </style>
     <!-- Precompiled utilities. ?v= matches CACHE_VERSION in sw.js. -->
-    <link rel="stylesheet" href="rackcraft.css?v=15">
+    <link rel="stylesheet" href="rackcraft.css?v=16">
 </head>
 <body class="h-full flex flex-col overflow-hidden bg-slate-950 text-slate-100">
 
@@ -246,13 +246,17 @@
 
                     <!-- Beam Face Height -->
                     <div class="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800 space-y-1">
-                        <label class="text-slate-300 font-semibold text-[11px] block">Beam Face Height</label>
+                        <div class="flex justify-between items-center text-[11px]">
+                            <label id="lblBeamFaceHeightTitle" class="text-slate-300 font-semibold">Beam Face Height</label>
+                            <span id="lblBeamFaceHeight" class="font-mono text-emerald-400 font-bold">4"</span>
+                        </div>
                         <select id="selBeamFaceHeight" onchange="updateSpecFromSelect('beamFaceHeight', parseFloat(this.value))" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-mono text-xs font-semibold focus:border-emerald-500 focus:outline-none">
                             <option value="3">3"</option>
                             <option value="4" selected>4"</option>
                             <option value="5">5"</option>
                             <option value="6">6"</option>
                         </select>
+                        <button onclick="applyBeamFaceHeightToAllBays()" class="w-full bg-slate-800 hover:bg-slate-700 text-cyan-300 font-bold text-[10px] px-2 py-1 rounded-lg border border-slate-700">Apply face height to all bays</button>
                     </div>
 
                     <!-- Bays per Row Stepper -->
@@ -446,7 +450,7 @@
         <span id="toastMessage">Action completed successfully!</span>
     </div>
 
-    <script src="vendor/three.r128.min.js?v=15"></script>
+    <script src="vendor/three.r128.min.js?v=16"></script>
     <script>
         // DOM Helpers
         function getEl(id) { return document.getElementById(id); }
@@ -510,6 +514,7 @@
             // beamLevels above is kept as a mirror of the selected bay for
             // backward compatibility with older saved logs / exports.
             bayLengths: [96, 96], // per-bay beam length; beamLength mirrors selected bay
+            bayFaceHeights: [4, 4], // per-bay beam face height; beamFaceHeight mirrors selected bay
             bayLevels: [
                 [
                     { height: 48, faceHeight: '4"' },
@@ -614,6 +619,59 @@
             ensureBayLengths();
             return activeRack.bayLengths[selectedBayIndex] || 96;
         }
+        const FACE_HEIGHT_OPTIONS = [3, 4, 5, 6];
+        function sanitizeFaceHeight(v, fallback) {
+            const n = parseFloat(v);
+            if (FACE_HEIGHT_OPTIONS.includes(n)) return n;
+            const f = parseFloat(fallback);
+            return FACE_HEIGHT_OPTIONS.includes(f) ? f : 4;
+        }
+        // Guarantee rack.bayFaceHeights has one face height per bay.
+        // Migration (no bayFaceHeights yet): each bay takes its first
+        // level's faceHeight if present (legacy logs could carry mixed
+        // faces within a bay; the bay value wins from then on), else the
+        // legacy global beamFaceHeight. Growing clones the last bay,
+        // shrinking truncates. Level faceHeight strings are reconciled
+        // to their bay's value (render/BOM read them). beamFaceHeight
+        // mirrors the selected bay on the active rack.
+        function ensureBayFaceHeights(rack) {
+            rack = rack || activeRack;
+            const bays = Math.max(1, Math.min(10, Math.round(Number(rack.baysPerRow) || 1)));
+            rack.baysPerRow = bays;
+            const existing = Array.isArray(rack.bayFaceHeights) ? rack.bayFaceHeights : [];
+            const out = [];
+            for (let b = 0; b < bays; b++) {
+                if (b < existing.length) {
+                    out.push(sanitizeFaceHeight(existing[b], rack.beamFaceHeight));
+                } else if (existing.length > 0) {
+                    out.push(out[out.length - 1]); // grow: clone last bay
+                } else {
+                    const bayLevels = Array.isArray(rack.bayLevels) ? rack.bayLevels[b] : null;
+                    const first = (bayLevels && bayLevels[0]) ||
+                        (Array.isArray(rack.beamLevels) ? rack.beamLevels[0] : null);
+                    out.push(sanitizeFaceHeight(first && first.faceHeight, rack.beamFaceHeight));
+                }
+            }
+            rack.bayFaceHeights = out;
+            if (Array.isArray(rack.bayLevels)) {
+                rack.bayLevels.forEach((levels, b) => {
+                    if (Array.isArray(levels)) levels.forEach(l => {
+                        l.faceHeight = out[Math.min(b, bays - 1)] + '"';
+                    });
+                });
+            }
+            if (rack === activeRack) syncBeamFaceHeightMirror();
+            return rack.bayFaceHeights;
+        }
+        function syncBeamFaceHeightMirror() {
+            const faces = activeRack.bayFaceHeights || [];
+            activeRack.beamFaceHeight = faces[selectedBayIndex] || faces[0] ||
+                sanitizeFaceHeight(activeRack.beamFaceHeight, 4);
+        }
+        function selectedBayFaceHeight() {
+            ensureBayFaceHeights();
+            return activeRack.bayFaceHeights[selectedBayIndex] || 4;
+        }
         // Cumulative bay geometry: widths, left-edge starts (centered), total.
         function bayLayout(rack) {
             const widths = ensureBayLengths(rack).slice();
@@ -657,6 +715,7 @@
             delete copy.projectName; // typing a name is not an undo step
             delete copy.beamLevels;  // mirrors of selected bay: selection
             delete copy.beamLength;  // changes alone are not undo steps
+            delete copy.beamFaceHeight; // mirror of selected bay, same reason
             return JSON.stringify(copy);
         }
         function resetHistoryBaseline() {
@@ -767,10 +826,12 @@
             }
             rack.bayLevels.length = rack.baysPerRow;
             ensureBayLengths(rack);
+            ensureBayFaceHeights(rack);
             if (rack === activeRack) {
                 clampSelection();
                 syncBeamLevelsMirror();
                 syncBeamLengthMirror();
+                syncBeamFaceHeightMirror();
             }
             return rack.bayLevels;
         }
@@ -809,7 +870,9 @@
             clampSelection();
             syncBeamLevelsMirror();
             syncBeamLengthMirror();
+            syncBeamFaceHeightMirror();
             updateBeamLengthUI();
+            updateBeamFaceHeightUI();
             updateSelectionBar();
             renderBeamLevelsList();
             updateCapacityHUD();
@@ -872,15 +935,38 @@
             showToast(`All bays set to ${len}" beams`);
         }
 
-        // Copy selected bay's levels + length to target bay indexes (deep clone).
+        function updateBeamFaceHeightUI() {
+            ensureBayFaceHeights();
+            const face = selectedBayFaceHeight();
+            setElText('lblBeamFaceHeightTitle', `Beam Face Height \u2014 Bay ${selectedBayIndex + 1}`);
+            setElValue('selBeamFaceHeight', face);
+            setElText('lblBeamFaceHeight', `${face}"`);
+        }
+
+        function applyBeamFaceHeightToAllBays() {
+            ensureBayFaceHeights();
+            const face = selectedBayFaceHeight();
+            activeRack.bayFaceHeights = activeRack.bayFaceHeights.map(() => face);
+            ensureBayFaceHeights(); // reconcile level faceHeight strings
+            syncBeamLevelsMirror();
+            updateBeamFaceHeightUI();
+            renderBeamLevelsList();
+            updateCapacityHUD();
+            scheduleRackRebuild();
+            showToast(`All bays set to ${face}" beam face`);
+        }
+
+        // Copy selected bay's levels + length + face height to targets (deep clone).
         function copySelectedBayTo(targets) {
             ensureBayLevels();
             const srcLevels = cloneLevels(activeRack.bayLevels[selectedBayIndex] || []);
             const srcLen = selectedBayLength();
+            const srcFace = selectedBayFaceHeight();
             targets.forEach(b => {
                 if (b === selectedBayIndex || b < 0 || b >= activeRack.baysPerRow) return;
                 activeRack.bayLevels[b] = cloneLevels(srcLevels);
                 activeRack.bayLengths[b] = srcLen;
+                activeRack.bayFaceHeights[b] = srcFace;
             });
             refreshSelectionUI();
         }
@@ -937,22 +1023,13 @@
         }
 
         function loadRackInputsToUI() {
-            ensureBayLevels();
-            let savedFaceHeight = Number(activeRack.beamFaceHeight);
-            if (!savedFaceHeight) {
-                const first = (activeRack.bayLevels.flat()[0]) || (activeRack.beamLevels || [])[0];
-                if (first) savedFaceHeight = parseFloat(first.faceHeight);
-            }
-            activeRack.beamFaceHeight = [3, 4, 5, 6].includes(savedFaceHeight) ? savedFaceHeight : 4;
-            activeRack.bayLevels.forEach(levels => levels.forEach(level => {
-                level.faceHeight = activeRack.beamFaceHeight + '"';
-            }));
+            ensureBayLevels(); // migrates/reconciles per-bay face heights
             syncBeamLevelsMirror();
 
             setElValue('txtProjectName', activeRack.projectName || '');
             setElValue('rngUprightHeight', activeRack.uprightHeight);
             setElText('lblUprightHeight', `${activeRack.uprightHeight}" (${Math.round(activeRack.uprightHeight/12)}')`);
-            setElValue('selBeamFaceHeight', activeRack.beamFaceHeight);
+            updateBeamFaceHeightUI();
             updateBeamLengthUI();
             setElText('valBaysCount', `${activeRack.baysPerRow} ${activeRack.baysPerRow === 1 ? 'Bay' : 'Bays'}`);
             setElValue('selUprightDepth', activeRack.uprightDepth);
@@ -1011,6 +1088,11 @@
                 ensureBayLengths();
                 activeRack.bayLengths[selectedBayIndex] = sanitizeBayLength(val, 96);
                 syncBeamLengthMirror();
+            } else if (spec === 'beamFaceHeight') {
+                ensureBayFaceHeights();
+                activeRack.bayFaceHeights[selectedBayIndex] = sanitizeFaceHeight(val, 4);
+                ensureBayFaceHeights(); // reconcile this bay's level strings
+                syncBeamLevelsMirror();
             } else {
                 activeRack[spec] = val;
             }
@@ -1026,7 +1108,7 @@
             const totalPos = activeRack.bayLevels.reduce((sum, levels, b) =>
                 sum + posPerBayForWidth(activeRack.bayLengths[b]) * levels.length, 0) * doubleMult;
             const lengthRatings = beamCapacities[selectedBayLength()];
-            const selectedRatings = lengthRatings && lengthRatings[activeRack.beamFaceHeight];
+            const selectedRatings = lengthRatings && lengthRatings[selectedBayFaceHeight()];
 
             setElText('hudPalletCount', totalPos);
             setElText('lblBeamCapacity', selectedRatings ? selectedRatings.join(' / ') : 'Not listed in brochure');
@@ -1045,7 +1127,7 @@
                 activeRack.bayLevels.forEach((bayLevels, b) => {
                     const chip = document.createElement('button');
                     const active = b === selectedBayIndex;
-                    chip.textContent = `Bay ${b + 1} \u00B7 ${activeRack.bayLengths[b]}" (${bayLevels.length})`;
+                    chip.textContent = `Bay ${b + 1} \u00B7 ${activeRack.bayLengths[b]}"\u00D7${activeRack.bayFaceHeights[b]}" (${bayLevels.length})`;
                     chip.setAttribute('style',
                         'padding:6px 10px;border-radius:999px;font-size:11px;font-weight:700;' +
                         'font-family:\'JetBrains Mono\',monospace;border:1px solid ' +
@@ -1095,7 +1177,7 @@
                         <div>
                             <span class="text-slate-200 font-semibold text-xs block">TOB Ht: <strong class="text-white font-mono">${lvl.height}"</strong></span>
                             <span class="text-[10px] text-slate-400 font-mono">Vert Gap: ${vertGap}"</span>
-                            <span class="text-[10px] text-slate-400 font-mono">Face Ht: ${activeRack.beamFaceHeight}"</span>
+                            <span class="text-[10px] text-slate-400 font-mono">Face Ht: ${selectedBayFaceHeight()}"</span>
                         </div>
                     </div>
 
@@ -1132,7 +1214,7 @@
                 showToast(`Bay ${selectedBayIndex + 1} already has the max 8 levels.`, true);
                 return;
             }
-            const faceHeight = (activeRack.beamFaceHeight || 4) + '"';
+            const faceHeight = selectedBayFaceHeight() + '"';
             let insertAt = -1;
             let newH = null;
 
@@ -1955,10 +2037,12 @@
                 spec: `${rack.uprightHeight}"H × ${rack.uprightDepth}"D`, qty: frames, unit: 'ea' });
 
             const bayLengths = ensureBayLengths(rack);
+            const bayFaceHeights = ensureBayFaceHeights(rack);
             const beamGroups = new Map();
             bayLevels.forEach((levels, b) => levels.forEach(l => {
-                const face = parseFloat(l.faceHeight) || rack.beamFaceHeight || 4;
-                const key = bayLengths[b] + '|' + face;
+                // Group by the bay's length x face height so bays that
+                // differ in either spec count as separate components.
+                const key = bayLengths[b] + '|' + bayFaceHeights[b];
                 beamGroups.set(key, (beamGroups.get(key) || 0) + 2 * subRows);
             }));
             [...beamGroups.keys()]
@@ -2024,7 +2108,7 @@
                 new Date().toLocaleDateString(),
                 `${activeRack.baysPerRow} bay(s)${activeRack.isDoubleRow ? ' double row' : ''}, ` +
                 `${activeRack.uprightHeight}"H × ${activeRack.uprightDepth}"D frames, ` +
-                `beam lengths/bay ${ensureBayLengths().map(l => l + '"').join('/')}, levels/bay ${counts.join('/')}`,
+                `beam lengths/bay ${ensureBayLengths().map(l => l + '"').join('/')}, face heights/bay ${ensureBayFaceHeights().map(f => f + '"').join('/')}, levels/bay ${counts.join('/')}`,
                 ''
             ];
             computeBOM(activeRack).forEach(it => {
@@ -2149,7 +2233,7 @@
                         <span class="text-[9px] font-mono text-slate-400">${log.timestamp}</span>
                     </div>
                     <p class="text-[11px] text-slate-300 font-mono">
-                        ${log.rackSpecs.uprightHeight}" H &times; ${log.rackSpecs.uprightDepth}" D &bull; Beams ${ensureBayLengths(log.rackSpecs).map(l => l + '"').join('/')} &bull; ${baysCount} ${baysCount === 1 ? 'Bay' : 'Bays'} &bull; Levels/bay ${counts.join('/')}
+                        ${log.rackSpecs.uprightHeight}" H &times; ${log.rackSpecs.uprightDepth}" D &bull; Beams ${ensureBayLengths(log.rackSpecs).map(l => l + '"').join('/')} &bull; Face/bay ${ensureBayFaceHeights(log.rackSpecs).map(f => f + '"').join('/')} &bull; ${baysCount} ${baysCount === 1 ? 'Bay' : 'Bays'} &bull; Levels/bay ${counts.join('/')}
                     </p>
                     <p class="text-[10px] text-slate-400 italic">${log.notes}</p>
                     <div class="pt-1 flex items-center justify-end space-x-2">
@@ -2201,12 +2285,12 @@
                 return;
             }
 
-            let csv = "ID,Timestamp,Project,Aisle,Tag,Height_Inches,Depth_Inches,BeamLength_Inches,Bay_Lengths,Bays_Per_Row,Levels,Levels_Per_Bay,Notes\n";
+            let csv = "ID,Timestamp,Project,Aisle,Tag,Height_Inches,Depth_Inches,BeamLength_Inches,Bay_Lengths,Bay_Face_Heights,Bays_Per_Row,Levels,Levels_Per_Bay,Notes\n";
             savedFieldLogs.forEach(l => {
                 const baysCount = l.rackSpecs.baysPerRow || 1;
                 const counts = bayLevelCounts(l.rackSpecs);
                 const totalLevels = counts.reduce((a, b) => a + b, 0);
-                csv += `"${l.id}","${l.timestamp}","${l.project || ''}","${l.aisle}","${l.tag}",${l.rackSpecs.uprightHeight},${l.rackSpecs.uprightDepth},${l.rackSpecs.beamLength},"${ensureBayLengths(l.rackSpecs).join('/')}",${baysCount},${totalLevels},"${counts.join('/')}","${l.notes}"\n`;
+                csv += `"${l.id}","${l.timestamp}","${l.project || ''}","${l.aisle}","${l.tag}",${l.rackSpecs.uprightHeight},${l.rackSpecs.uprightDepth},${l.rackSpecs.beamLength},"${ensureBayLengths(l.rackSpecs).join('/')}","${ensureBayFaceHeights(l.rackSpecs).join('/')}",${baysCount},${totalLevels},"${counts.join('/')}","${l.notes}"\n`;
             });
 
             const blob = new Blob([csv], { type: 'text/csv' });
