@@ -6,7 +6,7 @@
     <title>RackCraft Mobile 3D - Pallet Rack Field Configurator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" href="vendor/three.r128.min.js?v=6" as="script">
+    <link rel="preload" href="vendor/three.r128.min.js?v=7" as="script">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
     <style>
         body {
@@ -62,7 +62,7 @@
         }
     </style>
     <!-- Precompiled utilities. ?v= matches CACHE_VERSION in sw.js. -->
-    <link rel="stylesheet" href="rackcraft.css?v=6">
+    <link rel="stylesheet" href="rackcraft.css?v=7">
 </head>
 <body class="h-full flex flex-col overflow-hidden bg-slate-950 text-slate-100">
 
@@ -164,6 +164,15 @@
                     -1
                 </button>
             </div>
+        </div>
+
+        <!-- SELECTED BAY / LEVEL CONTROL BAR (tap a bay or beam in the 3D view) -->
+        <div id="selectionBar" class="glass-panel" style="position:absolute;left:50%;transform:translateX(-50%);bottom:10px;z-index:20;display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:14px;border:1px solid rgba(6,182,212,.55);box-shadow:0 10px 25px rgba(0,0,0,.45);max-width:96%;pointer-events:auto;">
+            <span id="selBarLabel" style="font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;color:#67e8f9;white-space:nowrap;">Bay 1</span>
+            <button id="btnSelDown" onclick="moveSelectedLevel(-2)" title="Move selected level down 2 inches" style="min-width:38px;height:34px;padding:0 6px;border-radius:9px;background:rgba(8,145,178,.25);border:1px solid rgba(6,182,212,.6);color:#a5f3fc;font-size:12px;font-weight:700;">&#8595;2&quot;</button>
+            <button id="btnSelUp" onclick="moveSelectedLevel(2)" title="Move selected level up 2 inches" style="min-width:38px;height:34px;padding:0 6px;border-radius:9px;background:rgba(8,145,178,.25);border:1px solid rgba(6,182,212,.6);color:#a5f3fc;font-size:12px;font-weight:700;">&#8593;2&quot;</button>
+            <button id="btnSelAdd" onclick="addBeamLevelMobile()" title="Add a level in the selected bay" style="min-width:38px;height:34px;padding:0 6px;border-radius:9px;background:rgba(5,150,105,.35);border:1px solid rgba(16,185,129,.65);color:#a7f3d0;font-size:12px;font-weight:700;">+Lvl</button>
+            <button id="btnSelRemove" onclick="removeSelectedLevel()" title="Remove the selected level" style="min-width:38px;height:34px;padding:0 6px;border-radius:9px;background:rgba(159,18,57,.35);border:1px solid rgba(244,63,94,.6);color:#fecdd3;font-size:12px;font-weight:700;">&#8722;Lvl</button>
         </div>
 
     </main>
@@ -285,6 +294,9 @@
                         <svg class="icon" viewBox="0 0 448 512" aria-hidden="true" focusable="false"><path d="M256 80c0-17.7-14.3-32-32-32s-32 14.3-32 32V224H48c-17.7 0-32 14.3-32 32s14.3 32 32 32H192V432c0 17.7 14.3 32 32 32s32-14.3 32-32V288H400c17.7 0 32-14.3 32-32s-14.3-32-32-32H256V80z"/></svg> Add Level
                     </button>
                 </div>
+
+                <!-- Bay selector: levels below belong to the selected bay -->
+                <div id="baySelectorChips" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
 
                 <!-- Beam Elevation Cards -->
                 <div id="mobileBeamLevelsList" class="space-y-2">
@@ -416,7 +428,7 @@
         <span id="toastMessage">Action completed successfully!</span>
     </div>
 
-    <script src="vendor/three.r128.min.js?v=6"></script>
+    <script src="vendor/three.r128.min.js?v=7"></script>
     <script>
         // DOM Helpers
         function getEl(id) { return document.getElementById(id); }
@@ -475,6 +487,23 @@
                 { height: 96, faceHeight: '4"' },
                 { height: 144, faceHeight: '4"' },
                 { height: 192, faceHeight: '4"' }
+            ],
+            // Per-bay beam levels: bayLevels[b] is bay b's own level list.
+            // beamLevels above is kept as a mirror of the selected bay for
+            // backward compatibility with older saved logs / exports.
+            bayLevels: [
+                [
+                    { height: 48, faceHeight: '4"' },
+                    { height: 96, faceHeight: '4"' },
+                    { height: 144, faceHeight: '4"' },
+                    { height: 192, faceHeight: '4"' }
+                ],
+                [
+                    { height: 48, faceHeight: '4"' },
+                    { height: 96, faceHeight: '4"' },
+                    { height: 144, faceHeight: '4"' },
+                    { height: 192, faceHeight: '4"' }
+                ]
             ]
         };
 
@@ -523,6 +552,151 @@
         const geoCache = new Map();
         const rackMaterials = {};
         const _dummy = new THREE.Object3D();
+        let selectedBayIndex = 0;
+        let selectedLevelIndex = -1;
+        let hitMeshes = [];
+        const raycaster = new THREE.Raycaster();
+
+        // ---- Per-bay level helpers ----
+        function cloneLevels(levels) {
+            return (Array.isArray(levels) ? levels : []).map(l => ({
+                height: Number(l && l.height),
+                faceHeight: (l && l.faceHeight) || ((activeRack.beamFaceHeight || 4) + '"')
+            }));
+        }
+
+        // Sort, clamp to [12, uprightHeight], and drop levels that would sit
+        // closer than the 6" minimum gap to the level below (e.g. after the
+        // frame height shrinks and several levels clamp onto the top).
+        function sanitizeLevels(levels, uprightHeight) {
+            const top = Number(uprightHeight) || 192;
+            const sorted = cloneLevels(levels)
+                .filter(l => isFinite(l.height))
+                .map(l => ({ height: Math.max(12, Math.min(top, l.height)), faceHeight: l.faceHeight }))
+                .sort((a, b) => a.height - b.height);
+            const out = [];
+            sorted.forEach(l => {
+                if (out.length === 0 || l.height >= out[out.length - 1].height + 6) out.push(l);
+            });
+            return out.slice(0, 8);
+        }
+
+        // Guarantee activeRack.bayLevels has one sanitized list per bay.
+        // Migrates legacy racks/logs that only carry uniform beamLevels.
+        function ensureBayLevels(rack) {
+            rack = rack || activeRack;
+            rack.baysPerRow = Math.max(1, Math.min(10, Math.round(Number(rack.baysPerRow) || 1)));
+            const legacy = sanitizeLevels(rack.beamLevels || [], rack.uprightHeight);
+            if (Array.isArray(rack.bayLevels) && rack.bayLevels.length > 0) {
+                rack.bayLevels = rack.bayLevels.map(lv => sanitizeLevels(lv, rack.uprightHeight));
+            } else {
+                rack.bayLevels = [];
+            }
+            while (rack.bayLevels.length < rack.baysPerRow) {
+                const src = rack.bayLevels.length > 0 ? rack.bayLevels[rack.bayLevels.length - 1] : legacy;
+                rack.bayLevels.push(cloneLevels(src));
+            }
+            rack.bayLevels.length = rack.baysPerRow;
+            if (rack === activeRack) {
+                clampSelection();
+                syncBeamLevelsMirror();
+            }
+            return rack.bayLevels;
+        }
+
+        function clampSelection() {
+            const bays = Math.max(1, activeRack.baysPerRow || 1);
+            selectedBayIndex = Math.max(0, Math.min(bays - 1, selectedBayIndex || 0));
+            const levels = (activeRack.bayLevels && activeRack.bayLevels[selectedBayIndex]) || [];
+            if (selectedLevelIndex >= levels.length) selectedLevelIndex = levels.length - 1;
+            if (levels.length === 0) selectedLevelIndex = -1;
+        }
+
+        function selectedBayLevels() {
+            ensureBayLevels();
+            return activeRack.bayLevels[selectedBayIndex] || [];
+        }
+
+        function syncBeamLevelsMirror() {
+            const levels = (activeRack.bayLevels && activeRack.bayLevels[selectedBayIndex]) || activeRack.beamLevels || [];
+            activeRack.beamLevels = cloneLevels(levels);
+        }
+
+        function bayLevelCounts(rack) {
+            rack = rack || activeRack;
+            const bays = Math.max(1, Math.round(Number(rack.baysPerRow) || 1));
+            if (Array.isArray(rack.bayLevels) && rack.bayLevels.length > 0) {
+                const counts = rack.bayLevels.slice(0, bays).map(lv => Array.isArray(lv) ? lv.length : 0);
+                while (counts.length < bays) counts.push(counts.length ? counts[counts.length - 1] : 0);
+                return counts;
+            }
+            const n = Array.isArray(rack.beamLevels) ? rack.beamLevels.length : 0;
+            return Array.from({ length: bays }, () => n);
+        }
+
+        function refreshSelectionUI() {
+            clampSelection();
+            syncBeamLevelsMirror();
+            updateSelectionBar();
+            renderBeamLevelsList();
+            updateCapacityHUD();
+            scheduleRackRebuild();
+        }
+
+        function selectBay(bayIndex, levelIndex) {
+            ensureBayLevels();
+            selectedBayIndex = Math.max(0, Math.min(activeRack.baysPerRow - 1, bayIndex || 0));
+            const levels = activeRack.bayLevels[selectedBayIndex] || [];
+            selectedLevelIndex = (typeof levelIndex === 'number' && levelIndex >= 0 && levelIndex < levels.length)
+                ? levelIndex : -1;
+            refreshSelectionUI();
+        }
+
+        function selectLevelCard(idx) {
+            selectedLevelIndex = idx;
+            refreshSelectionUI();
+        }
+
+        function updateSelectionBar() {
+            const label = getEl('selBarLabel');
+            if (!label) return;
+            const levels = (activeRack.bayLevels && activeRack.bayLevels[selectedBayIndex]) || [];
+            const lvl = levels[selectedLevelIndex];
+            label.textContent = lvl
+                ? `Bay ${selectedBayIndex + 1} \u00B7 L${selectedLevelIndex + 1} \u00B7 TOB ${lvl.height}"`
+                : `Bay ${selectedBayIndex + 1} \u00B7 ${levels.length} lvl${levels.length === 1 ? '' : 's'} \u00B7 tap a beam`;
+            const hasLevel = !!lvl;
+            [['btnSelDown', hasLevel], ['btnSelUp', hasLevel], ['btnSelRemove', hasLevel],
+             ['btnSelAdd', levels.length < 8]].forEach(([id, enabled]) => {
+                const btn = getEl(id);
+                if (!btn) return;
+                btn.disabled = !enabled;
+                btn.style.opacity = enabled ? '1' : '0.35';
+            });
+        }
+
+        function moveSelectedLevel(delta) {
+            if (selectedLevelIndex < 0) return;
+            stepBeamElevation(selectedLevelIndex, delta);
+        }
+
+        function removeSelectedLevel() {
+            if (selectedLevelIndex < 0) return;
+            removeBeamLevelMobile(selectedLevelIndex);
+        }
+
+        // Frame-height change: levels sitting at the old top follow to the
+        // new top in every bay; everything else clamps/sanitizes.
+        function applyUprightHeightChange(oldHeight, newHeight) {
+            ensureBayLevels();
+            activeRack.bayLevels = activeRack.bayLevels.map(levels =>
+                sanitizeLevels(levels.map(l => ({
+                    height: l.height >= oldHeight ? newHeight : Math.min(l.height, newHeight),
+                    faceHeight: l.faceHeight
+                })), newHeight));
+            clampSelection();
+            syncBeamLevelsMirror();
+        }
 
         function switchTab(tabId) {
             activeTab = tabId;
@@ -542,14 +716,17 @@
         }
 
         function loadRackInputsToUI() {
+            ensureBayLevels();
             let savedFaceHeight = Number(activeRack.beamFaceHeight);
-            if (!savedFaceHeight && activeRack.beamLevels.length > 0) {
-                savedFaceHeight = parseFloat(activeRack.beamLevels[0].faceHeight);
+            if (!savedFaceHeight) {
+                const first = (activeRack.bayLevels.flat()[0]) || (activeRack.beamLevels || [])[0];
+                if (first) savedFaceHeight = parseFloat(first.faceHeight);
             }
             activeRack.beamFaceHeight = [3, 4, 5, 6].includes(savedFaceHeight) ? savedFaceHeight : 4;
-            activeRack.beamLevels.forEach((level) => {
+            activeRack.bayLevels.forEach(levels => levels.forEach(level => {
                 level.faceHeight = activeRack.beamFaceHeight + '"';
-            });
+            }));
+            syncBeamLevelsMirror();
 
             setElValue('txtProjectName', activeRack.projectName || '');
             setElValue('rngUprightHeight', activeRack.uprightHeight);
@@ -573,6 +750,7 @@
             setElText('hudBeamLen', `${activeRack.beamLength}" (${Math.round(activeRack.beamLength/12)}')`);
             setElText('hudDepth', `${activeRack.uprightDepth}"`);
             setElText('hudBays', `${activeRack.baysPerRow} ${activeRack.baysPerRow === 1 ? 'Bay' : 'Bays'}`);
+            updateSelectionBar();
         }
 
         function updateSpecFromInput(spec, val) {
@@ -581,13 +759,14 @@
 
         function stepRackSpec(spec, delta) {
             if (spec === 'height') {
+                const oldHeight = activeRack.uprightHeight;
                 activeRack.uprightHeight = Math.max(48, Math.min(360, activeRack.uprightHeight + delta));
-                if (activeRack.beamLevels.length > 0) {
-                    const lastIdx = activeRack.beamLevels.length - 1;
-                    activeRack.beamLevels[lastIdx].height = activeRack.uprightHeight;
-                }
+                applyUprightHeightChange(oldHeight, activeRack.uprightHeight);
             } else if (spec === 'bays') {
+                // ensureBayLevels clones the last bay when growing, truncates
+                // when shrinking, and clamps the selection.
                 activeRack.baysPerRow = Math.max(1, Math.min(10, activeRack.baysPerRow + delta));
+                ensureBayLevels();
             }
             loadRackInputsToUI();
             renderBeamLevelsList();
@@ -598,10 +777,9 @@
         function updateSpecFromSlider(spec, val) {
             const num = parseFloat(val);
             if (spec === 'uprightHeight') {
+                const oldHeight = activeRack.uprightHeight;
                 activeRack.uprightHeight = num;
-                if (activeRack.beamLevels.length > 0) {
-                    activeRack.beamLevels[activeRack.beamLevels.length - 1].height = num;
-                }
+                applyUprightHeightChange(oldHeight, num);
             }
             loadRackInputsToUI();
             renderBeamLevelsList();
@@ -619,9 +797,9 @@
 
         function updateCapacityHUD() {
             const posPerBay = activeRack.beamLength >= 144 ? 3 : 2;
-            const levelsCount = activeRack.beamLevels.length;
+            const totalLevels = bayLevelCounts().reduce((a, b) => a + b, 0);
             const doubleMult = activeRack.isDoubleRow ? 2 : 1;
-            const totalPos = posPerBay * levelsCount * activeRack.baysPerRow * doubleMult;
+            const totalPos = posPerBay * totalLevels * doubleMult;
             const lengthRatings = beamCapacities[activeRack.beamLength];
             const selectedRatings = lengthRatings && lengthRatings[activeRack.beamFaceHeight];
 
@@ -632,16 +810,49 @@
         function renderBeamLevelsList() {
             const container = getEl('mobileBeamLevelsList');
             if (!container) return;
+            ensureBayLevels();
+            clampSelection();
+            const levels = activeRack.bayLevels[selectedBayIndex] || [];
+
+            const chips = getEl('baySelectorChips');
+            if (chips) {
+                chips.innerHTML = '';
+                activeRack.bayLevels.forEach((bayLevels, b) => {
+                    const chip = document.createElement('button');
+                    const active = b === selectedBayIndex;
+                    chip.textContent = `Bay ${b + 1} (${bayLevels.length})`;
+                    chip.setAttribute('style',
+                        'padding:6px 10px;border-radius:999px;font-size:11px;font-weight:700;' +
+                        'font-family:\'JetBrains Mono\',monospace;border:1px solid ' +
+                        (active ? 'rgba(6,182,212,.8);background:rgba(8,145,178,.35);color:#a5f3fc;'
+                                : 'rgba(71,85,105,.8);background:rgba(15,23,42,.8);color:#cbd5e1;'));
+                    chip.onclick = () => selectBay(b, -1);
+                    chips.appendChild(chip);
+                });
+            }
 
             container.innerHTML = '';
-            setElText('lblBeamLevelCount', `${activeRack.beamLevels.length} Levels`);
+            setElText('lblBeamLevelCount',
+                `Bay ${selectedBayIndex + 1} \u00B7 ${levels.length} Level${levels.length === 1 ? '' : 's'}`);
 
-            activeRack.beamLevels.forEach((lvl, idx) => {
-                const prevTob = idx === 0 ? 0 : activeRack.beamLevels[idx - 1].height;
+            if (levels.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'bg-slate-950/90 p-2.5 rounded-xl border border-slate-800 text-slate-400';
+                empty.textContent = `Bay ${selectedBayIndex + 1} has no beam levels (floor only). Tap +Lvl or Add Level to add one.`;
+                container.appendChild(empty);
+                return;
+            }
+
+            levels.forEach((lvl, idx) => {
+                const prevTob = idx === 0 ? 0 : levels[idx - 1].height;
                 const vertGap = Math.max(12, lvl.height - prevTob);
+                const selected = idx === selectedLevelIndex;
 
                 const div = document.createElement('div');
-                div.className = 'bg-slate-950/90 p-2.5 rounded-xl border border-slate-800 flex items-center justify-between gap-2 shadow-sm';
+                div.className = 'bg-slate-950/90 p-2.5 rounded-xl border flex items-center justify-between gap-2 shadow-sm';
+                div.style.borderColor = selected ? 'rgba(6,182,212,.85)' : '';
+                if (selected) div.style.boxShadow = '0 0 0 1px rgba(6,182,212,.6)';
+                div.onclick = () => selectLevelCard(idx);
                 div.innerHTML = `
                     <div class="flex items-center space-x-2">
                         <span class="w-6 h-6 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 font-mono font-bold text-[10px] flex items-center justify-center shrink-0">L${idx+1}</span>
@@ -653,13 +864,11 @@
                     </div>
 
                     <div class="flex items-center space-x-1.5">
-                        <button onclick="stepBeamElevation(${idx}, -2)" class="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 active:bg-slate-800 font-bold text-slate-200 text-xs flex items-center justify-center">-2"</button>
-                        <button onclick="stepBeamElevation(${idx}, 2)" class="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 active:bg-slate-800 font-bold text-slate-200 text-xs flex items-center justify-center">+2"</button>
-                        ${activeRack.beamLevels.length > 1 ? `
-                            <button onclick="removeBeamLevelMobile(${idx})" class="w-8 h-8 rounded-lg bg-rose-950/60 border border-rose-800/60 text-rose-400 flex items-center justify-center text-xs ml-1">
-                                <svg class="icon" viewBox="0 0 448 512" aria-hidden="true" focusable="false"><path d="M135.2 17.7C140.6 6.8 151.7 0 163.8 0H284.2c12.1 0 23.2 6.8 28.6 17.7L320 32h96c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 96 0 81.7 0 64S14.3 32 32 32h96l7.2-14.3zM32 128H416V448c0 35.3-28.7 64-64 64H96c-35.3 0-64-28.7-64-64V128zm96 64c-8.8 0-16 7.2-16 16V432c0 8.8 7.2 16 16 16s16-7.2 16-16V208c0-8.8-7.2-16-16-16zm96 0c-8.8 0-16 7.2-16 16V432c0 8.8 7.2 16 16 16s16-7.2 16-16V208c0-8.8-7.2-16-16-16zm96 0c-8.8 0-16 7.2-16 16V432c0 8.8 7.2 16 16 16s16-7.2 16-16V208c0-8.8-7.2-16-16-16z"/></svg>
-                            </button>
-                        ` : ''}
+                        <button onclick="event.stopPropagation(); stepBeamElevation(${idx}, -2)" class="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 active:bg-slate-800 font-bold text-slate-200 text-xs flex items-center justify-center">-2"</button>
+                        <button onclick="event.stopPropagation(); stepBeamElevation(${idx}, 2)" class="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 active:bg-slate-800 font-bold text-slate-200 text-xs flex items-center justify-center">+2"</button>
+                        <button onclick="event.stopPropagation(); removeBeamLevelMobile(${idx})" class="w-8 h-8 rounded-lg bg-rose-950/60 border border-rose-800/60 text-rose-400 flex items-center justify-center text-xs ml-1" title="Remove this level from Bay ${selectedBayIndex + 1}">
+                            <svg class="icon" viewBox="0 0 448 512" aria-hidden="true" focusable="false"><path d="M135.2 17.7C140.6 6.8 151.7 0 163.8 0H284.2c12.1 0 23.2 6.8 28.6 17.7L320 32h96c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 96 0 81.7 0 64S14.3 32 32 32h96l7.2-14.3zM32 128H416V448c0 35.3-28.7 64-64 64H96c-35.3 0-64-28.7-64-64V128zm96 64c-8.8 0-16 7.2-16 16V432c0 8.8 7.2 16 16 16s16-7.2 16-16V208c0-8.8-7.2-16-16-16zm96 0c-8.8 0-16 7.2-16 16V432c0 8.8 7.2 16 16 16s16-7.2 16-16V208c0-8.8-7.2-16-16-16zm96 0c-8.8 0-16 7.2-16 16V432c0 8.8 7.2 16 16 16s16-7.2 16-16V208c0-8.8-7.2-16-16-16z"/></svg>
+                        </button>
                     </div>
                 `;
                 container.appendChild(div);
@@ -667,37 +876,82 @@
         }
 
         function stepBeamElevation(idx, delta) {
-            if (!activeRack.beamLevels[idx]) return;
+            const levels = selectedBayLevels();
+            if (!levels[idx]) return;
 
-            const prevHeight = idx === 0 ? 12 : activeRack.beamLevels[idx - 1].height + 6;
-            const nextHeight = idx === activeRack.beamLevels.length - 1 ? activeRack.uprightHeight : activeRack.beamLevels[idx + 1].height - 6;
+            const prevHeight = idx === 0 ? 12 : levels[idx - 1].height + 6;
+            const nextHeight = idx === levels.length - 1 ? activeRack.uprightHeight : levels[idx + 1].height - 6;
 
-            let newH = activeRack.beamLevels[idx].height + delta;
+            let newH = levels[idx].height + delta;
             newH = Math.max(prevHeight, Math.min(nextHeight, newH));
 
-            activeRack.beamLevels[idx].height = newH;
-            renderBeamLevelsList();
-            updateCapacityHUD();
-            scheduleRackRebuild();
+            levels[idx].height = newH;
+            selectedLevelIndex = idx;
+            refreshSelectionUI();
         }
 
         function addBeamLevelMobile() {
-            if (activeRack.beamLevels.length >= 8) return;
-            const lastH = activeRack.beamLevels.length > 0 ? activeRack.beamLevels[activeRack.beamLevels.length - 1].height : 0;
-            const newH = Math.min(activeRack.uprightHeight, lastH + 48);
+            const levels = selectedBayLevels();
+            if (levels.length >= 8) {
+                showToast(`Bay ${selectedBayIndex + 1} already has the max 8 levels.`, true);
+                return;
+            }
+            const faceHeight = (activeRack.beamFaceHeight || 4) + '"';
+            let insertAt = -1;
+            let newH = null;
 
-            activeRack.beamLevels.push({ height: newH, faceHeight: '4"' });
-            renderBeamLevelsList();
-            updateCapacityHUD();
-            scheduleRackRebuild();
+            if (selectedLevelIndex >= 0 && levels[selectedLevelIndex]) {
+                // Insert above the selected level, midway to the next level
+                // (or the upright top), keeping the 6" minimum gap both sides.
+                const lower = levels[selectedLevelIndex].height;
+                const upper = selectedLevelIndex + 1 < levels.length
+                    ? levels[selectedLevelIndex + 1].height : activeRack.uprightHeight;
+                if (upper - lower < 12) {
+                    showToast('No room above the selected level \u2014 move it down or remove a level first.', true);
+                    return;
+                }
+                newH = Math.round((lower + upper) / 2);
+                insertAt = selectedLevelIndex + 1;
+            } else if (levels.length === 0) {
+                newH = Math.min(48, activeRack.uprightHeight);
+                insertAt = 0;
+            } else {
+                const lastH = levels[levels.length - 1].height;
+                if (lastH + 48 <= activeRack.uprightHeight) {
+                    newH = lastH + 48;
+                    insertAt = levels.length;
+                } else {
+                    // No headroom on top: use the largest open gap instead of
+                    // duplicating the top height.
+                    let best = null;
+                    let prev = 0;
+                    for (let i = 0; i <= levels.length; i++) {
+                        const upper = i < levels.length ? levels[i].height : activeRack.uprightHeight;
+                        if (!best || upper - prev > best.upper - best.lower) {
+                            best = { lower: prev, upper: upper, at: i };
+                        }
+                        if (i < levels.length) prev = levels[i].height;
+                    }
+                    if (!best || best.upper - best.lower < 12) {
+                        showToast(`No room for another level in Bay ${selectedBayIndex + 1}.`, true);
+                        return;
+                    }
+                    newH = Math.max(12, Math.round((best.lower + best.upper) / 2));
+                    insertAt = best.at;
+                }
+            }
+
+            levels.splice(insertAt, 0, { height: newH, faceHeight: faceHeight });
+            selectedLevelIndex = insertAt;
+            refreshSelectionUI();
         }
 
         function removeBeamLevelMobile(idx) {
-            if (activeRack.beamLevels.length <= 1) return;
-            activeRack.beamLevels.splice(idx, 1);
-            renderBeamLevelsList();
-            updateCapacityHUD();
-            scheduleRackRebuild();
+            const levels = selectedBayLevels();
+            if (!levels[idx]) return;
+            levels.splice(idx, 1); // zero levels (floor-only bay) is allowed
+            selectedLevelIndex = levels.length === 0 ? -1 : Math.min(idx, levels.length - 1);
+            refreshSelectionUI();
         }
 
         function togglePalletVisibility() {
@@ -786,15 +1040,45 @@
             requestRender();
         }
 
+        function pickAtClientPoint(clientX, clientY) {
+            const container = getEl('mobile3DContainer');
+            if (!container || !camera || hitMeshes.length === 0) return;
+            const rect = container.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
+            const ndc = new THREE.Vector2(
+                ((clientX - rect.left) / rect.width) * 2 - 1,
+                -((clientY - rect.top) / rect.height) * 2 + 1
+            );
+            raycaster.setFromCamera(ndc, camera);
+            const hits = raycaster.intersectObjects(hitMeshes, false);
+            if (hits.length > 0) {
+                const data = hits[0].object.userData || {};
+                selectBay(data.bayIndex || 0,
+                    typeof data.levelIndex === 'number' ? data.levelIndex : -1);
+            } else if (selectedLevelIndex !== -1) {
+                // Tap on empty space clears the level, keeps the bay.
+                selectedLevelIndex = -1;
+                refreshSelectionUI();
+            }
+        }
+
         function initTouchGestures() {
             const container = getEl('mobile3DContainer');
             if (!container) return;
+
+            // Tap = short, near-stationary single touch. Anything else is
+            // orbit (1 finger drag) or pinch (2 fingers), unchanged.
+            let tapStart = null;
+            let lastTouchEndAt = 0;
 
             container.addEventListener('touchstart', (e) => {
                 if (e.touches.length === 1) {
                     isInteracting = true;
                     lastTouchPos = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+                    tapStart = { x: e.touches[0].clientX, y: e.touches[0].clientY,
+                                 t: Date.now(), moved: false, multi: false };
                 } else if (e.touches.length === 2) {
+                    if (tapStart) tapStart.multi = true;
                     touchDistanceStart = Math.hypot(
                         e.touches[0].clientX - e.touches[1].clientX,
                         e.touches[0].clientY - e.touches[1].clientY
@@ -806,6 +1090,10 @@
                 if (e.touches.length === 1 && isInteracting) {
                     const deltaX = e.touches[0].clientX - lastTouchPos.x;
                     const deltaY = e.touches[0].clientY - lastTouchPos.y;
+                    if (tapStart && Math.hypot(e.touches[0].clientX - tapStart.x,
+                                               e.touches[0].clientY - tapStart.y) > 10) {
+                        tapStart.moved = true;
+                    }
 
                     cameraAngleY -= deltaX * 0.008;
                     cameraAngleX = Math.max(-Math.PI / 2 + 0.08, Math.min(Math.PI / 2 - 0.08, cameraAngleX + deltaY * 0.008));
@@ -814,6 +1102,7 @@
                     updateCameraPos();
                     requestRender();
                 } else if (e.touches.length === 2) {
+                    if (tapStart) tapStart.multi = true;
                     const dist = Math.hypot(
                         e.touches[0].clientX - e.touches[1].clientX,
                         e.touches[0].clientY - e.touches[1].clientY
@@ -826,7 +1115,30 @@
                 }
             }, { passive: true });
 
-            container.addEventListener('touchend', () => { isInteracting = false; });
+            container.addEventListener('touchend', (e) => {
+                isInteracting = false;
+                lastTouchEndAt = Date.now();
+                if (tapStart && !tapStart.moved && !tapStart.multi &&
+                    Date.now() - tapStart.t < 500 && e.changedTouches.length > 0) {
+                    pickAtClientPoint(e.changedTouches[0].clientX, e.changedTouches[0].clientY);
+                }
+                if (e.touches.length === 0) tapStart = null;
+            });
+
+            // Desktop mouse: click (not drag) picks the same way. Ignore the
+            // synthetic mouse events that follow a touch tap.
+            let mouseStart = null;
+            container.addEventListener('mousedown', (e) => {
+                if (e.button === 0) mouseStart = { x: e.clientX, y: e.clientY, t: Date.now() };
+            });
+            container.addEventListener('mouseup', (e) => {
+                if (!mouseStart || e.button !== 0) return;
+                const wasTap = Math.hypot(e.clientX - mouseStart.x, e.clientY - mouseStart.y) <= 10 &&
+                               Date.now() - mouseStart.t < 500 &&
+                               Date.now() - lastTouchEndAt > 700;
+                mouseStart = null;
+                if (wasTap) pickAtClientPoint(e.clientX, e.clientY);
+            });
         }
 
         function onWindowResize() {
@@ -917,6 +1229,13 @@
                 rackMaterials.darkSteel = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5, metalness: 0.5 });
                 rackMaterials.slot = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.9 });
                 rackMaterials.wire = new THREE.LineBasicMaterial({ color: 0x64748b, linewidth: 2 });
+                rackMaterials.selectedBeam = new THREE.MeshStandardMaterial({
+                    color: 0x06b6d4, emissive: 0x155e75, roughness: 0.25 });
+                rackMaterials.bayFill = new THREE.MeshBasicMaterial({
+                    color: 0x06b6d4, transparent: true, opacity: 0.08, depthWrite: false });
+                rackMaterials.bayOutline = new THREE.LineBasicMaterial({ color: 0x0891b2 });
+                rackMaterials.hit = new THREE.MeshBasicMaterial({
+                    transparent: true, opacity: 0, depthWrite: false, colorWrite: false });
                 return;
             }
             if (rackMaterials.upright.color.getHex() !== uprightColor) rackMaterials.upright.color.setHex(uprightColor);
@@ -924,11 +1243,12 @@
         }
 
         function rackGeometrySignature() {
-            const levels = activeRack.beamLevels;
+            ensureBayLevels();
             let levelKey = '';
-            for (let i = 0; i < levels.length; i++) {
-                levelKey += levels[i].height + '/' + levels[i].faceHeight + ';';
-            }
+            activeRack.bayLevels.forEach(levels => {
+                levelKey += '[' + levels.map(l => l.height + '/' + l.faceHeight).join(';') + ']';
+            });
+            levelKey += '|sel:' + selectedBayIndex + ':' + selectedLevelIndex;
             return [
                 activeRack.uprightHeight,
                 activeRack.uprightDepth,
@@ -951,6 +1271,7 @@
                 // r128 frees the instance buffer when dispose fires after a render.
                 if (child.isInstancedMesh) child.dispose();
             }
+            hitMeshes = [];
             for (let i = 0; i < ownedGeos.length; i++) ownedGeos[i].dispose();
             ownedGeos.length = 0;
             geoCache.clear();
@@ -958,6 +1279,7 @@
 
         function render3DRackMesh() {
             if (!scene || !rackGroup) return;
+            ensureBayLevels();
             ensureRackMaterials();
 
             const signature = rackGeometrySignature();
@@ -1051,14 +1373,53 @@
 
                 for (let b = 0; b < baysCount; b++) {
                     const xStart = (b * bayWidth) - (totalRowWidth / 2);
+                    const bayLevels = activeRack.bayLevels[b] || [];
 
-                    for (let lvlIndex = 0; lvlIndex < activeRack.beamLevels.length; lvlIndex++) {
-                        const lvl = activeRack.beamLevels[lvlIndex];
+                    // Invisible pick targets: whole bay, plus a fat target
+                    // around each beam level (front-to-back, so tapping the
+                    // pallets at beam height selects that level).
+                    const bayHit = new THREE.Mesh(
+                        boxGeometry(bayWidth, uprightH, depth), rackMaterials.hit);
+                    bayHit.position.set(xStart + bayWidth / 2, uprightH / 2, zOffset);
+                    bayHit.userData = { bayIndex: b, levelIndex: -1 };
+                    bayHit.renderOrder = 999;
+                    rackGroup.add(bayHit);
+                    hitMeshes.push(bayHit);
+                    bayLevels.forEach((lvl, lvlIndex) => {
+                        const faceH = parseFloat(lvl.faceHeight) || 4;
+                        const lvlHit = new THREE.Mesh(
+                            boxGeometry(bayWidth, Math.max(faceH + 6, 12), depth), rackMaterials.hit);
+                        lvlHit.position.set(xStart + bayWidth / 2, lvl.height, zOffset);
+                        lvlHit.userData = { bayIndex: b, levelIndex: lvlIndex };
+                        lvlHit.renderOrder = 999;
+                        rackGroup.add(lvlHit);
+                        hitMeshes.push(lvlHit);
+                    });
+
+                    // Selected-bay highlight: translucent fill + outline box.
+                    if (b === selectedBayIndex) {
+                        const fillGeo = boxGeometry(bayWidth - 1, uprightH, depth + 1);
+                        const fill = new THREE.Mesh(fillGeo, rackMaterials.bayFill);
+                        fill.position.set(xStart + bayWidth / 2, uprightH / 2, zOffset);
+                        fill.renderOrder = 998;
+                        rackGroup.add(fill);
+                        const edgeGeo = new THREE.EdgesGeometry(fillGeo);
+                        ownedGeos.push(edgeGeo);
+                        const outline = new THREE.LineSegments(edgeGeo, rackMaterials.bayOutline);
+                        outline.position.copy(fill.position);
+                        outline.renderOrder = 998;
+                        rackGroup.add(outline);
+                    }
+
+                    for (let lvlIndex = 0; lvlIndex < bayLevels.length; lvlIndex++) {
+                        const lvl = bayLevels[lvlIndex];
                         const yPos = lvl.height;
                         const faceH = parseFloat(lvl.faceHeight) || 4;
                         const beamGeo = boxGeometry(bayWidth - 0.5, faceH, 3.5);
-                        addInstance(beamGeo, beamMat, xStart + bayWidth / 2, yPos, zOffset + depth / 2);
-                        addInstance(beamGeo, beamMat, xStart + bayWidth / 2, yPos, zOffset - depth / 2);
+                        const thisBeamMat = (b === selectedBayIndex && lvlIndex === selectedLevelIndex)
+                            ? rackMaterials.selectedBeam : beamMat;
+                        addInstance(beamGeo, thisBeamMat, xStart + bayWidth / 2, yPos, zOffset + depth / 2);
+                        addInstance(beamGeo, thisBeamMat, xStart + bayWidth / 2, yPos, zOffset - depth / 2);
 
                         if (deckType.includes('prodeck') || deckType.includes('punched')) {
                             const numPanels = Math.max(3, Math.round(bayWidth / 24));
@@ -1122,12 +1483,12 @@
                         const palletGap = 3.0;
                         const palletW = (bayWidth - (2 * colMargin) - ((palletsPerBay - 1) * palletGap)) / palletsPerBay;
                         const palletDepth = depth + 1.0;
-                        const numStorageTiers = activeRack.beamLevels.length + 1;
+                        const numStorageTiers = bayLevels.length + 1;
                         const palletTopGeo = boxGeometry(palletW, 1.2, palletDepth);
 
                         for (let k = 0; k < numStorageTiers; k++) {
-                            const yPalletBottom = (k === 0) ? 0 : activeRack.beamLevels[k - 1].height + 2;
-                            const yTargetTop = (k < activeRack.beamLevels.length) ? (activeRack.beamLevels[k].height - 2) : (yPalletBottom + 48);
+                            const yPalletBottom = (k === 0) ? 0 : bayLevels[k - 1].height + 2;
+                            const yTargetTop = (k < bayLevels.length) ? (bayLevels[k].height - 2) : (yPalletBottom + 48);
                             const cargoH = yTargetTop - yPalletBottom - 4.5;
                             if (cargoH < 8) continue;
                             const cargoGeo = boxGeometry(palletW - 0.8, cargoH, palletDepth - 0.8);
@@ -1176,6 +1537,8 @@
         }
 
         function saveCurrentFieldLog() {
+            ensureBayLevels();
+            syncBeamLevelsMirror();
             const project = getEl('txtProjectName')?.value || activeRack.projectName || 'Unassigned Project';
             const aisle = getEl('logAisle')?.value || 'Row 1';
             const tag = getEl('logBayTag')?.value || 'A';
@@ -1223,6 +1586,7 @@
             container.innerHTML = '';
             savedFieldLogs.forEach(log => {
                 const baysCount = log.rackSpecs.baysPerRow || 1;
+                const counts = bayLevelCounts(log.rackSpecs);
                 const div = document.createElement('div');
                 div.className = 'bg-slate-900/90 p-3 rounded-xl border border-slate-800 space-y-1.5 shadow-md';
                 div.innerHTML = `
@@ -1231,7 +1595,7 @@
                         <span class="text-[9px] font-mono text-slate-400">${log.timestamp}</span>
                     </div>
                     <p class="text-[11px] text-slate-300 font-mono">
-                        ${log.rackSpecs.uprightHeight}" H &times; ${log.rackSpecs.uprightDepth}" D &bull; ${log.rackSpecs.beamLength}" Beam &bull; ${baysCount} ${baysCount === 1 ? 'Bay' : 'Bays'} &bull; ${log.rackSpecs.beamLevels.length} Levels
+                        ${log.rackSpecs.uprightHeight}" H &times; ${log.rackSpecs.uprightDepth}" D &bull; ${log.rackSpecs.beamLength}" Beam &bull; ${baysCount} ${baysCount === 1 ? 'Bay' : 'Bays'} &bull; Levels/bay ${counts.join('/')}
                     </p>
                     <p class="text-[10px] text-slate-400 italic">${log.notes}</p>
                     <div class="pt-1 flex items-center justify-end space-x-2">
@@ -1265,6 +1629,8 @@
             if (!log) return;
 
             activeRack = JSON.parse(JSON.stringify(log.rackSpecs));
+            selectedBayIndex = 0;
+            selectedLevelIndex = -1;
             loadRackInputsToUI();
             renderBeamLevelsList();
             updateCapacityHUD();
@@ -1279,10 +1645,12 @@
                 return;
             }
 
-            let csv = "ID,Timestamp,Project,Aisle,Tag,Height_Inches,Depth_Inches,BeamLength_Inches,Bays_Per_Row,Levels,Notes\n";
+            let csv = "ID,Timestamp,Project,Aisle,Tag,Height_Inches,Depth_Inches,BeamLength_Inches,Bays_Per_Row,Levels,Levels_Per_Bay,Notes\n";
             savedFieldLogs.forEach(l => {
                 const baysCount = l.rackSpecs.baysPerRow || 1;
-                csv += `"${l.id}","${l.timestamp}","${l.project || ''}","${l.aisle}","${l.tag}",${l.rackSpecs.uprightHeight},${l.rackSpecs.uprightDepth},${l.rackSpecs.beamLength},${baysCount},${l.rackSpecs.beamLevels.length},"${l.notes}"\n`;
+                const counts = bayLevelCounts(l.rackSpecs);
+                const totalLevels = counts.reduce((a, b) => a + b, 0);
+                csv += `"${l.id}","${l.timestamp}","${l.project || ''}","${l.aisle}","${l.tag}",${l.rackSpecs.uprightHeight},${l.rackSpecs.uprightDepth},${l.rackSpecs.beamLength},${baysCount},${totalLevels},"${counts.join('/')}","${l.notes}"\n`;
             });
 
             const blob = new Blob([csv], { type: 'text/csv' });
@@ -1298,6 +1666,7 @@
         }
 
         function bootMobileApp() {
+            ensureBayLevels();
             initMobile3D();
             loadRackInputsToUI();
             renderBeamLevelsList();
