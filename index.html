@@ -3,10 +3,18 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="theme-color" content="#0f172a">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="RackCraft">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="icon" href="icon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="icon.svg">
     <title>RackCraft Mobile 3D - Pallet Rack Field Configurator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" href="vendor/three.r128.min.js?v=17" as="script">
+    <link rel="preload" href="vendor/three.r128.min.js?v=18" as="script">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
     <style>
         body {
@@ -62,7 +70,7 @@
         }
     </style>
     <!-- Precompiled utilities. ?v= matches CACHE_VERSION in sw.js. -->
-    <link rel="stylesheet" href="rackcraft.css?v=16">
+    <link rel="stylesheet" href="rackcraft.css?v=18">
 </head>
 <body class="h-full flex flex-col overflow-hidden bg-slate-950 text-slate-100">
 
@@ -432,6 +440,15 @@
                     </div>
                     <p class="text-[10px] text-slate-500">Counts from the current configuration. Verify anchor/spacer assumptions before ordering.</p>
                 </div>
+
+                <div id="installPanel" class="bg-slate-950/80 p-3 rounded-xl border border-slate-800 space-y-2">
+                    <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-400 block">App &amp; Feedback</span>
+                    <button id="btnInstallApp" class="hidden w-full bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-bold text-xs py-2 rounded-lg transition shadow">Install RackCraft on this device</button>
+                    <p id="installHint" class="hidden text-[10px] text-slate-400"></p>
+                    <p id="installDone" class="hidden text-[10px] text-emerald-400 font-semibold">Installed — RackCraft is on your home screen and works offline in the field.</p>
+                    <a id="btnFeedback" href="mailto:brian@brianracks.com?subject=RackCraft%20Mobile%20feedback" class="block w-full text-center bg-slate-800 hover:bg-slate-700 text-emerald-400 font-bold text-xs py-2 rounded-lg border border-slate-700">Send Feedback</a>
+                    <p class="text-[10px] text-slate-500">Installed app keeps working in warehouse dead zones; cloud save syncs when you are back online.</p>
+                </div>
             </div>
 
         </div>
@@ -471,8 +488,9 @@
         <span id="toastMessage">Action completed successfully!</span>
     </div>
 
-    <script src="vendor/three.r128.min.js?v=17"></script>
+    <script src="vendor/three.r128.min.js?v=18"></script>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="analytics.js?v=18"></script>
     <script>
         // DOM Helpers
         function getEl(id) { return document.getElementById(id); }
@@ -763,6 +781,7 @@
                 redoStack = [];
             }
             lastHistoryChangeAt = now;
+            if (window.RackAnalytics) RackAnalytics.track('bay_or_level_edited');
             lastSnapshot = designSnapshot();
             lastStateKey = key;
             updateUndoButtons();
@@ -1041,7 +1060,7 @@
             document.querySelectorAll('.tab-pane').forEach(p => p.classList.add('hidden'));
             const targetPane = getEl(tabId);
             if (targetPane) targetPane.classList.remove('hidden');
-            if (tabId === 'tab-log') renderBOM();
+            if (tabId === 'tab-log') { renderBOM(); if (window.RackAnalytics) RackAnalytics.track('bom_viewed'); }
         }
 
         function loadRackInputsToUI() {
@@ -2152,6 +2171,7 @@
         }
 
         async function copyBOM() {
+            if (window.RackAnalytics) RackAnalytics.track('share_or_export_tapped', { method: 'copy_bom' });
             const text = bomText();
             try {
                 await navigator.clipboard.writeText(text);
@@ -2168,6 +2188,7 @@
         }
 
         async function shareBOM() {
+            if (window.RackAnalytics) RackAnalytics.track('share_or_export_tapped', { method: 'share_bom' });
             const text = bomText();
             if (navigator.share) {
                 try { await navigator.share({ title: 'RackCraft BOM', text: text }); }
@@ -2178,6 +2199,7 @@
         }
 
         function downloadBOMCSV() {
+            if (window.RackAnalytics) RackAnalytics.track('share_or_export_tapped', { method: 'bom_csv' });
             ensureBayLevels();
             let csv = 'Qty,Unit,Item,Spec\n';
             computeBOM(activeRack).forEach(it => {
@@ -2302,6 +2324,7 @@
         }
 
         function exportAllLogsCSV() {
+            if (window.RackAnalytics) RackAnalytics.track('share_or_export_tapped', { method: 'logs_csv' });
             if (savedFieldLogs.length === 0) {
                 showToast('No saved logs available to export.', true);
                 return;
@@ -2360,6 +2383,7 @@
             inn.classList.toggle('hidden', !cloudUser);
             if (cloudUser) {
                 getEl('cloudUserEmail').textContent = cloudUser.email || '';
+                if (window.RackAnalytics) RackAnalytics.identify(cloudUser.id);
                 cloudStatus('Signed in. Designs you save are visible only to your account.');
             } else {
                 cloudStatus('Signed out. Cloud designs are private to your account.');
@@ -2406,6 +2430,7 @@
             });
             if (error) { cloudStatus('Cloud save failed: ' + error.message); return; }
             cloudStatus('Saved "' + name + '" to cloud.');
+            if (window.RackAnalytics) RackAnalytics.track('design_saved_cloud');
             showToast('Design saved to cloud!');
             cloudListDesigns();
         }

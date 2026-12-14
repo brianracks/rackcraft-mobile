@@ -1,15 +1,19 @@
 // Offline cache for RackCraft Mobile.
-// Bump CACHE_VERSION when index.html, rackcraft.css, or vendor/three.r128.min.js changes,
+// Bump CACHE_VERSION when index.html, rackcraft.css, analytics.js, or vendor/three.r128.min.js changes,
 // and use the same number in those files' ?v= query (see index.html).
 // Activating a new version deletes older caches. While a version is current, HTML is
 // network-first (so an open connection gets the new page) and other GETs are
 // stale-while-revalidate (fast repeat loads, refresh in the background).
-const CACHE_VERSION = 'rackcraft-17';
+const CACHE_VERSION = 'rackcraft-18';
 
 const PRECACHE_URLS = [
     './index.html',
-    './rackcraft.css?v=17',
-    './vendor/three.r128.min.js?v=17'
+    './rackcraft.css?v=18',
+    './analytics.js?v=18',
+    './manifest.webmanifest',
+    './icon.svg',
+    './icon-maskable.svg',
+    './vendor/three.r128.min.js?v=18'
 ];
 
 self.addEventListener('install', (event) => {
